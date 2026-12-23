@@ -3,12 +3,14 @@ import {
   Archive,
   ArchiveRestore,
   ArrowLeft,
+  ArrowUpToLine,
   Ban,
   Bell,
   BellOff,
   Check,
   CheckCheck,
   ChevronDown,
+  GripVertical,
   Heart,
   Info,
   KeyRound,
@@ -21,6 +23,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  RotateCcw,
   Search,
   Settings2,
   SquarePen,
@@ -28,7 +31,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { formatChatTimestamp, formatTimeShort } from '../lib/media';
-import { verifySecretCode } from '../lib/security';
+import { loadChatOrder, saveChatOrder, verifySecretCode } from '../lib/security';
 import type { ChatThread, CustomChatList, MessageSearchHit, UserPublic } from '../types';
 import {
   isChatUnread,
@@ -107,6 +110,13 @@ export function ChatsSidebar({
   const [filter, setFilter] = useState<FilterKey>('all');
   const [secretUnlockedBySearch, setSecretUnlockedBySearch] = useState(false);
   const [menuState, setMenuState] = useState<{ x: number; y: number; chat: ChatThread } | null>(null);
+  const [customOrder, setCustomOrder] = useState<string[]>(() => loadChatOrder(myUid));
+  const [draggedChatId, setDraggedChatId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ chatId: string; position: 'before' | 'after' } | null>(null);
+
+  useEffect(() => {
+    setCustomOrder(loadChatOrder(myUid));
+  }, [myUid]);
 
   const trimmedQuery = search.trim();
   const lowerQuery = trimmedQuery.toLowerCase();
@@ -194,6 +204,49 @@ export function ChatsSidebar({
     return name.includes(lowerQuery) || (chat.lastMessageText || '').toLowerCase().includes(lowerQuery);
   });
 
+  const orderRank = new Map(customOrder.map((id, idx) => [id, idx]));
+  const orderedFiltered =
+    customOrder.length === 0
+      ? filtered
+      : [...filtered].sort((a, b) => {
+          const rankA = orderRank.has(a.id) ? orderRank.get(a.id)! : Number.MAX_SAFE_INTEGER;
+          const rankB = orderRank.has(b.id) ? orderRank.get(b.id)! : Number.MAX_SAFE_INTEGER;
+          if (rankA !== rankB) return rankA - rankB;
+          return 0;
+        });
+
+  const canReorder = !trimmedQuery && orderedFiltered.length > 1;
+
+  const commitReorder = (sourceId: string, targetId: string, position: 'before' | 'after') => {
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    const baseIds = [
+      ...orderedFiltered.map((c) => c.id),
+      ...customOrder.filter((id) => !orderedFiltered.some((c) => c.id === id)),
+    ];
+    const withoutSource = baseIds.filter((id) => id !== sourceId);
+    const targetIdx = withoutSource.indexOf(targetId);
+    if (targetIdx === -1) return;
+    const insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
+    withoutSource.splice(insertIdx, 0, sourceId);
+    setCustomOrder(withoutSource);
+    saveChatOrder(myUid, withoutSource);
+  };
+
+  const moveChatToTop = (chatId: string) => {
+    const baseIds = [
+      ...orderedFiltered.map((c) => c.id),
+      ...customOrder.filter((id) => !orderedFiltered.some((c) => c.id === id)),
+    ];
+    const next = [chatId, ...baseIds.filter((id) => id !== chatId)];
+    setCustomOrder(next);
+    saveChatOrder(myUid, next);
+  };
+
+  const resetCustomOrder = () => {
+    setCustomOrder([]);
+    saveChatOrder(myUid, []);
+  };
+
   const baseTabs: { key: FilterKey; label: string }[] = [
     { key: 'all', label: 'All' },
     { key: 'unread', label: unreadCount > 0 ? `Unread (${unreadCount})` : 'Unread' },
@@ -248,6 +301,17 @@ export function ChatsSidebar({
             <span className="hidden md:inline">Chats</span>
           </h2>
           <div className="flex items-center gap-0.5">
+            {customOrder.length > 0 && (
+              <button
+                type="button"
+                onClick={resetCustomOrder}
+                className="vc-press flex h-9 w-9 items-center justify-center rounded-lg text-[var(--vc-accent)] hover:bg-[#F0F2F5] dark:hover:bg-[#202C33]"
+                title="Reset custom chat order"
+                aria-label="Reset custom chat order"
+              >
+                <RotateCcw className="h-4 w-4" />
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenStarred}
@@ -300,7 +364,7 @@ export function ChatsSidebar({
 
       {/* Filter Chips (normal view) */}
       {!isFolderView && (
-        <div className="flex items-center gap-1.5 overflow-x-auto px-3 pb-2.5">
+        <div className="vc-no-scrollbar flex items-center gap-1.5 overflow-x-auto px-3 pb-2.5">
           {baseTabs.map((tab) => {
             const active = filter === tab.key;
             return (
@@ -457,7 +521,7 @@ export function ChatsSidebar({
           </div>
         ) : (
           <>
-            {filtered.map((chat, idx) => {
+            {orderedFiltered.map((chat, idx) => {
               const active = chat.id === activeChatId;
               const title = resolveChatDisplayName(chat, myUid);
               const avatarUrl = resolveChatAvatarUrl(chat, myUid, publicUsers, selfPhotoUrl);
@@ -471,10 +535,57 @@ export function ChatsSidebar({
               const typingOthers = (chat.typingUids || []).filter((u) => u !== myUid);
               const sentByMe = chat.lastMessageSenderId === myUid && !self;
               const readByOthers = (chat.lastMessageReadBy || []).some((u) => u !== myUid);
+              const isDragging = draggedChatId === chat.id;
+              const dropPos = dropTarget?.chatId === chat.id ? dropTarget.position : null;
 
               return (
                 <div
                   key={chat.id}
+                  draggable={canReorder}
+                  onDragStart={(e) => {
+                    if (!canReorder) return;
+                    setDraggedChatId(chat.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                    try {
+                      e.dataTransfer.setData('text/plain', chat.id);
+                    } catch {
+                      // Ignore drag data restrictions
+                    }
+                  }}
+                  onDragOver={(e) => {
+                    if (!draggedChatId || draggedChatId === chat.id || !canReorder) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const pos: 'before' | 'after' =
+                      e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+                    setDropTarget((prev) =>
+                      prev?.chatId === chat.id && prev.position === pos
+                        ? prev
+                        : { chatId: chat.id, position: pos },
+                    );
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      setDropTarget((prev) => (prev?.chatId === chat.id ? null : prev));
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const sourceId = draggedChatId || e.dataTransfer.getData('text/plain');
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const pos: 'before' | 'after' =
+                      e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+                    if (sourceId && sourceId !== chat.id) {
+                      commitReorder(sourceId, chat.id, pos);
+                    }
+                    setDraggedChatId(null);
+                    setDropTarget(null);
+                  }}
+                  onDragEnd={() => {
+                    setDraggedChatId(null);
+                    setDropTarget(null);
+                  }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -490,12 +601,32 @@ export function ChatsSidebar({
                     }
                   }}
                   style={{ animationDelay: `${Math.min(idx, 10) * 32}ms` }}
-                  className={`vc-row-in vc-row-press group relative flex w-full cursor-pointer items-center gap-3 px-3.5 py-2.5 text-left border-b border-[#E9EDEF]/60 dark:border-[#222D34]/60 ${
+                  className={`vc-row-in vc-row-press group relative flex w-full cursor-pointer items-center gap-3 px-3.5 py-2.5 text-left border-b border-[#E9EDEF]/60 dark:border-[#222D34]/60 transition-opacity ${
+                    isDragging ? 'opacity-45 scale-[0.985]' : ''
+                  } ${
                     active
                       ? 'bg-[#F0F2F5] dark:bg-[#2A3942]'
                       : 'hover:bg-[#F5F6F6] dark:hover:bg-[#202C33]/70'
                   }`}
                 >
+                  {dropPos === 'before' && (
+                    <span
+                      className="pointer-events-none absolute left-3 right-3 top-0 z-10 h-[3px] -translate-y-1/2 rounded-full"
+                      style={{ backgroundColor: 'var(--vc-accent)' }}
+                    />
+                  )}
+                  {dropPos === 'after' && (
+                    <span
+                      className="pointer-events-none absolute bottom-0 left-3 right-3 z-10 h-[3px] translate-y-1/2 rounded-full"
+                      style={{ backgroundColor: 'var(--vc-accent)' }}
+                    />
+                  )}
+                  {canReorder && (
+                    <GripVertical
+                      className="absolute left-0.5 h-4 w-4 text-[#8696A0] opacity-0 transition-opacity group-hover:opacity-65 cursor-grab active:cursor-grabbing"
+                      aria-hidden="true"
+                    />
+                  )}
                   <Avatar name={title} src={avatarUrl} size={46} online={Boolean(peerOnline)} />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline justify-between gap-2">
@@ -687,6 +818,22 @@ export function ChatsSidebar({
             icon: isMuted ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />,
             onClick: () => onToggleFlag(c, 'mutedBy'),
           },
+          {
+            id: 'move-top',
+            label: 'Move to top',
+            icon: <ArrowUpToLine className="h-4 w-4" />,
+            onClick: () => moveChatToTop(c.id),
+          },
+          ...(customOrder.length > 0
+            ? [
+                {
+                  id: 'reset-order',
+                  label: 'Reset chat order',
+                  icon: <RotateCcw className="h-4 w-4" />,
+                  onClick: resetCustomOrder,
+                },
+              ]
+            : []),
           {
             id: 'pin',
             label: isPinned ? 'Unpin chat' : 'Pin chat',

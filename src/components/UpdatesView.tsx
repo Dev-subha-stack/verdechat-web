@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   collection,
   limit,
@@ -7,6 +7,9 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
   Eye,
   Image as ImageIcon,
   Lock,
@@ -22,9 +25,84 @@ import {
 import { db } from '../firebase';
 import { blobToDataUrl, compressImageToDataUrl, formatRelativeTime } from '../lib/media';
 import type { AudienceMode, Channel, ChannelPost, StatusType, StatusUpdate, UserPublic } from '../types';
-import { argbHexToCss, QUICK_REACTIONS, STATUS_COLORS } from '../types';
+import {
+  argbHexToCss,
+  formatStatusTimeRemaining,
+  getStatusCreatedAtMillis,
+  getStatusExpiresAtMillis,
+  isStatusExpiredAt,
+  QUICK_REACTIONS,
+  STATUS_COLORS,
+} from '../types';
 import { Avatar } from './Avatar';
 import { ModalShell } from './Modals';
+
+const STORY_DURATION_MS = 6000;
+
+interface StatusGroup {
+  authorId: string;
+  authorName: string;
+  authorPhotoUrl?: string | null;
+  items: StatusUpdate[];
+  latest: StatusUpdate;
+  allSeen: boolean;
+  unseenCount: number;
+}
+
+interface SegmentedRingAvatarProps {
+  name: string;
+  src?: string | null;
+  size: number;
+  segments: StatusUpdate[];
+  myUid: string;
+  isMine?: boolean;
+}
+
+function SegmentedRingAvatar({ name, src, size, segments, myUid, isMine }: SegmentedRingAvatarProps) {
+  const count = Math.min(Math.max(segments.length, 0), 12);
+  const strokeWidth = 2.6;
+  const ringSize = size + 8;
+  const radius = (ringSize - strokeWidth) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const gap = count > 1 ? 5 : 0;
+  const segLen = count > 0 ? Math.max(2, (circumference - gap * count) / count) : 0;
+
+  return (
+    <div className="relative inline-flex shrink-0 items-center justify-center" style={{ width: ringSize, height: ringSize }}>
+      {count > 0 && (
+        <svg
+          width={ringSize}
+          height={ringSize}
+          viewBox={`0 0 ${ringSize} ${ringSize}`}
+          className="absolute inset-0 -rotate-90"
+          aria-hidden="true"
+        >
+          {Array.from({ length: count }).map((_, i) => {
+            const st = segments[i];
+            const seen = isMine ? false : (st?.viewedBy || []).includes(myUid);
+            const dashOffset = -(i * (segLen + gap));
+            return (
+              <circle
+                key={st?.id || i}
+                cx={ringSize / 2}
+                cy={ringSize / 2}
+                r={radius}
+                fill="none"
+                stroke={seen ? '#8696A0' : '#25D366'}
+                strokeWidth={strokeWidth}
+                strokeLinecap="round"
+                strokeDasharray={`${segLen} ${circumference}`}
+                strokeDashoffset={dashOffset}
+                className="transition-colors duration-300"
+              />
+            );
+          })}
+        </svg>
+      )}
+      <Avatar name={name} src={src} size={size} />
+    </div>
+  );
+}
 
 interface UpdatesViewProps {
   statuses: StatusUpdate[];
@@ -47,6 +125,7 @@ interface UpdatesViewProps {
   }) => Promise<void>;
   onMarkStatusViewed: (status: StatusUpdate) => void;
   onReactStatus: (status: StatusUpdate, emoji: string) => void;
+  onReplyStatus?: (status: StatusUpdate, replyText: string) => Promise<void>;
   onDeleteStatus: (statusId: string) => void;
   onCreateChannel: (name: string, description: string) => Promise<string>;
   onToggleFollowChannel: (channel: Channel) => void;
@@ -69,14 +148,22 @@ export function UpdatesView({
   onPostStatus,
   onMarkStatusViewed,
   onReactStatus,
+  onReplyStatus,
   onDeleteStatus,
   onCreateChannel,
   onToggleFollowChannel,
   onPostToChannel,
   onReactChannelPost,
 }: UpdatesViewProps) {
-  const [viewerStatus, setViewerStatus] = useState<StatusUpdate | null>(null);
+  const [viewerAuthorId, setViewerAuthorId] = useState<string | null>(null);
+  const [viewerIndex, setViewerIndex] = useState(0);
+  const [storyProgress, setStoryProgress] = useState(0);
+  const [isPaused, setIsPaused] = useState(false);
   const [showViewersList, setShowViewersList] = useState(false);
+  const [replyDraft, setReplyDraft] = useState('');
+  const [sendingReply, setSendingReply] = useState(false);
+  const [replySentToast, setReplySentToast] = useState(false);
+  const [replyFocused, setReplyFocused] = useState(false);
   const [songPlaying, setSongPlaying] = useState(false);
   const songAudioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -103,11 +190,237 @@ export function UpdatesView({
   const [chName, setChName] = useState('');
   const [chDesc, setChDesc] = useState('');
 
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const activeChannel = channels.find((c) => c.id === activeChannelId) || null;
-  const liveViewerStatus = viewerStatus
-    ? statuses.find((s) => s.id === viewerStatus.id) || viewerStatus
-    : null;
-  const otherContacts = publicUsers.filter((u) => u.userId !== myUid);
+  const otherContacts = useMemo(
+    () => publicUsers.filter((u) => u.userId !== myUid),
+    [publicUsers, myUid],
+  );
+
+  // Real-time 24-hour expiration ticker
+  useEffect(() => {
+    let timeoutId: number | null = null;
+    const scheduleTick = () => {
+      const currentNow = Date.now();
+      setNowMs(currentNow);
+      const nextExpiry = statuses
+        .map((s) => getStatusExpiresAtMillis(s))
+        .filter((ms): ms is number => ms !== null && ms > currentNow)
+        .sort((a, b) => a - b)[0];
+      const waitMs = nextExpiry
+        ? Math.max(1_000, Math.min(60_000, nextExpiry - currentNow + 250))
+        : 60_000;
+      timeoutId = window.setTimeout(scheduleTick, waitMs);
+    };
+    scheduleTick();
+    return () => {
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+    };
+  }, [statuses]);
+
+  const liveStatuses = useMemo(
+    () => statuses.filter((s) => !isStatusExpiredAt(s, nowMs)),
+    [statuses, nowMs],
+  );
+
+  // Group live statuses by author (oldest -> newest inside each author's story sequence)
+  const { myGroup, otherRecentGroups, otherViewedGroups, allGroups } = useMemo(() => {
+    const map = new Map<string, StatusUpdate[]>();
+    for (const st of liveStatuses) {
+      const bucket = map.get(st.authorId) || [];
+      bucket.push(st);
+      map.set(st.authorId, bucket);
+    }
+
+    const toGroup = (authorId: string, list: StatusUpdate[]): StatusGroup => {
+      const sorted = [...list].sort(
+        (a, b) => (getStatusCreatedAtMillis(a) || 0) - (getStatusCreatedAtMillis(b) || 0),
+      );
+      const latest = sorted[sorted.length - 1];
+      const unseenCount = sorted.filter((s) => !(s.viewedBy || []).includes(myUid)).length;
+      return {
+        authorId,
+        authorName: latest.authorName,
+        authorPhotoUrl: latest.authorPhotoUrl,
+        items: sorted,
+        latest,
+        allSeen: authorId === myUid ? true : unseenCount === 0,
+        unseenCount,
+      };
+    };
+
+    const mine = map.has(myUid) ? toGroup(myUid, map.get(myUid)!) : null;
+    const others: StatusGroup[] = [];
+    for (const [authorId, list] of map.entries()) {
+      if (authorId === myUid) continue;
+      others.push(toGroup(authorId, list));
+    }
+    others.sort(
+      (a, b) => (getStatusCreatedAtMillis(b.latest) || 0) - (getStatusCreatedAtMillis(a.latest) || 0),
+    );
+
+    const recent = others.filter((g) => !g.allSeen);
+    const viewed = others.filter((g) => g.allSeen);
+    const sequence = [...(mine ? [mine] : []), ...recent, ...viewed];
+    return {
+      myGroup: mine,
+      otherRecentGroups: recent,
+      otherViewedGroups: viewed,
+      allGroups: sequence,
+    };
+  }, [liveStatuses, myUid]);
+
+  const activeGroup = useMemo(
+    () => (viewerAuthorId ? allGroups.find((g) => g.authorId === viewerAuthorId) || null : null),
+    [allGroups, viewerAuthorId],
+  );
+  const activeGroupPos = activeGroup
+    ? allGroups.findIndex((g) => g.authorId === activeGroup.authorId)
+    : -1;
+  const clampedIndex = activeGroup
+    ? Math.min(Math.max(viewerIndex, 0), Math.max(0, activeGroup.items.length - 1))
+    : 0;
+  const liveViewerStatus = activeGroup ? activeGroup.items[clampedIndex] || null : null;
+
+  const closeViewer = useCallback(() => {
+    setViewerAuthorId(null);
+    setViewerIndex(0);
+    setStoryProgress(0);
+    setIsPaused(false);
+    setShowViewersList(false);
+    setReplyDraft('');
+    setReplyFocused(false);
+    setReplySentToast(false);
+  }, []);
+
+  const openGroupViewer = useCallback(
+    (group: StatusGroup) => {
+      // Jump to the first unseen status for contacts, or first status for your own
+      const startIdx =
+        group.authorId === myUid
+          ? 0
+          : Math.max(
+              0,
+              group.items.findIndex((s) => !(s.viewedBy || []).includes(myUid)),
+            );
+      setViewerAuthorId(group.authorId);
+      setViewerIndex(startIdx);
+      setStoryProgress(0);
+      setIsPaused(false);
+      setShowViewersList(false);
+      setReplyDraft('');
+      setReplySentToast(false);
+    },
+    [myUid],
+  );
+
+  const goNextStory = useCallback(() => {
+    if (!activeGroup) return;
+    if (clampedIndex < activeGroup.items.length - 1) {
+      setViewerIndex(clampedIndex + 1);
+      setStoryProgress(0);
+      setShowViewersList(false);
+      return;
+    }
+    const nextGroup = allGroups[activeGroupPos + 1];
+    if (nextGroup) {
+      const startIdx =
+        nextGroup.authorId === myUid
+          ? 0
+          : Math.max(
+              0,
+              nextGroup.items.findIndex((s) => !(s.viewedBy || []).includes(myUid)),
+            );
+      setViewerAuthorId(nextGroup.authorId);
+      setViewerIndex(startIdx);
+      setStoryProgress(0);
+      setShowViewersList(false);
+    } else {
+      closeViewer();
+    }
+  }, [activeGroup, activeGroupPos, allGroups, clampedIndex, closeViewer, myUid]);
+
+  const goPrevStory = useCallback(() => {
+    if (!activeGroup) return;
+    if (clampedIndex > 0) {
+      setViewerIndex(clampedIndex - 1);
+      setStoryProgress(0);
+      setShowViewersList(false);
+      return;
+    }
+    const prevGroup = allGroups[activeGroupPos - 1];
+    if (prevGroup) {
+      setViewerAuthorId(prevGroup.authorId);
+      setViewerIndex(Math.max(0, prevGroup.items.length - 1));
+      setStoryProgress(0);
+      setShowViewersList(false);
+    } else {
+      setStoryProgress(0);
+    }
+  }, [activeGroup, activeGroupPos, allGroups, clampedIndex]);
+
+  // Close viewer if the active status expired or was deleted
+  useEffect(() => {
+    if (viewerAuthorId && !activeGroup) {
+      closeViewer();
+    }
+  }, [viewerAuthorId, activeGroup, closeViewer]);
+
+  // Keep callback ref fresh so marking viewed doesn't re-fire on parent re-renders
+  const onMarkStatusViewedRef = useRef(onMarkStatusViewed);
+  useEffect(() => {
+    onMarkStatusViewedRef.current = onMarkStatusViewed;
+  }, [onMarkStatusViewed]);
+
+  // Mark status as viewed whenever displayed
+  useEffect(() => {
+    if (liveViewerStatus && liveViewerStatus.authorId !== myUid) {
+      onMarkStatusViewedRef.current(liveViewerStatus);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveViewerStatus?.id, liveViewerStatus?.authorId, myUid]);
+
+  // Auto-advance segmented story progress bar
+  const effectivelyPaused = isPaused || showViewersList || replyFocused || sendingReply;
+  useEffect(() => {
+    if (!liveViewerStatus || effectivelyPaused) return;
+    const intervalMs = 50;
+    const step = (intervalMs / STORY_DURATION_MS) * 100;
+    const id = window.setInterval(() => {
+      setStoryProgress((prev) => Math.min(100, prev + step));
+    }, intervalMs);
+    return () => window.clearInterval(id);
+  }, [liveViewerStatus?.id, effectivelyPaused]);
+
+  useEffect(() => {
+    if (!liveViewerStatus || effectivelyPaused) return;
+    if (storyProgress >= 100) {
+      goNextStory();
+    }
+  }, [storyProgress, liveViewerStatus?.id, effectivelyPaused, goNextStory]);
+
+  // Keyboard navigation in story viewer
+  useEffect(() => {
+    if (!liveViewerStatus) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (replyFocused) {
+        if (e.key === 'Escape') {
+          setReplyFocused(false);
+          (document.activeElement as HTMLElement | null)?.blur?.();
+        }
+        return;
+      }
+      if (e.key === 'Escape') closeViewer();
+      else if (e.key === 'ArrowRight') goNextStory();
+      else if (e.key === 'ArrowLeft') goPrevStory();
+      else if (e.key === ' ') {
+        e.preventDefault();
+        setIsPaused((p) => !p);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [liveViewerStatus, replyFocused, closeViewer, goNextStory, goPrevStory]);
 
   useEffect(() => {
     if (!activeChannelId) {
@@ -131,22 +444,18 @@ export function UpdatesView({
   useEffect(() => {
     const el = songAudioRef.current;
     if (!el) return;
-    if (liveViewerStatus?.songData) {
-      el.currentTime = 0;
+    if (liveViewerStatus?.songData && !effectivelyPaused) {
       el.play()
         .then(() => setSongPlaying(true))
         .catch(() => setSongPlaying(false));
-    } else {
+    } else if (el && effectivelyPaused) {
       el.pause();
       setSongPlaying(false);
     }
     return () => {
       el.pause();
     };
-  }, [liveViewerStatus?.id, liveViewerStatus?.songData]);
-
-  const myStatuses = statuses.filter((s) => s.authorId === myUid);
-  const otherStatuses = statuses.filter((s) => s.authorId !== myUid);
+  }, [liveViewerStatus?.id, liveViewerStatus?.songData, effectivelyPaused]);
 
   const handleStatusImage = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -245,10 +554,20 @@ export function UpdatesView({
     }
   };
 
-  const openViewer = (status: StatusUpdate) => {
-    setShowViewersList(false);
-    setViewerStatus(status);
-    onMarkStatusViewed(status);
+  const handleSendReply = async (e: FormEvent) => {
+    e.preventDefault();
+    const clean = replyDraft.trim();
+    if (!clean || !liveViewerStatus || !onReplyStatus || sendingReply) return;
+    setSendingReply(true);
+    try {
+      await onReplyStatus(liveViewerStatus, clean);
+      setReplyDraft('');
+      setReplyFocused(false);
+      setReplySentToast(true);
+      window.setTimeout(() => setReplySentToast(false), 1800);
+    } finally {
+      setSendingReply(false);
+    }
   };
 
   const toggleAudienceUid = (targetUid: string) => {
@@ -273,6 +592,47 @@ export function UpdatesView({
     return new Date(tsMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   };
 
+  const renderGroupRow = (group: StatusGroup, idx: number) => (
+    <button
+      key={group.authorId}
+      type="button"
+      onClick={() => openGroupViewer(group)}
+      style={{ animationDelay: `${Math.min(idx, 8) * 35}ms` }}
+      className="vc-row-in vc-row-press flex w-full items-center gap-3 rounded-lg px-1 py-2 text-left hover:bg-[#F5F6F6] dark:hover:bg-[#202C33]/60"
+    >
+      <SegmentedRingAvatar
+        name={group.authorName}
+        src={group.authorPhotoUrl}
+        size={42}
+        segments={group.items}
+        myUid={myUid}
+      />
+      <div className="min-w-0 flex-1">
+        <p className="flex items-center gap-1.5 truncate text-sm font-medium text-[#111B21] dark:text-[#E9EDEF]">
+          <span className="truncate">{group.authorName}</span>
+          {group.latest.visibility === 'PRIVATE' && (
+            <Lock className="h-3 w-3 shrink-0 text-[#667781]" />
+          )}
+          {group.latest.songData && (
+            <Music className="h-3 w-3 shrink-0 text-[var(--vc-accent)]" />
+          )}
+        </p>
+        <p className="text-xs text-[#667781] dark:text-[#8696A0]">
+          {group.items.length > 1 ? `${group.items.length} updates · ` : ''}
+          {formatRelativeTime(group.latest.createdAt)}
+          {formatStatusTimeRemaining(group.latest, nowMs)
+            ? ` · ${formatStatusTimeRemaining(group.latest, nowMs)}`
+            : ''}
+        </p>
+      </div>
+      {group.unseenCount > 0 && (
+        <span className="shrink-0 rounded-full bg-[#25D366] px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold text-[#0B141A]">
+          {group.unseenCount}
+        </span>
+      )}
+    </button>
+  );
+
   return (
     <div className="flex h-full w-full flex-col lg:flex-row bg-white dark:bg-[#111B21]">
       {/* Left list column */}
@@ -292,75 +652,87 @@ export function UpdatesView({
         <div className="flex-1 overflow-y-auto vc-scroll">
           {/* Statuses */}
           <div className="border-b border-[#E9EDEF] dark:border-[#222D34] px-4 py-4">
-            <h3 className="text-xs font-semibold text-[#667781] dark:text-[#8696A0] mb-3">
-              Status updates
+            <h3 className="mb-3 text-xs font-semibold text-[#667781] dark:text-[#8696A0]">
+              Status
             </h3>
-            <button
-              type="button"
-              onClick={() =>
-                myStatuses.length > 0 ? openViewer(myStatuses[0]) : setShowStatusComposer(true)
-              }
-              className="vc-row-press flex w-full items-center gap-3 rounded-lg py-2 text-left hover:bg-[#F5F6F6] dark:hover:bg-[#202C33]/60 px-1"
-            >
-              <Avatar
-                name={myName}
-                src={myPhotoUrl}
-                size={46}
-                ringColor={myStatuses.length > 0 ? 'var(--vc-accent)' : undefined}
-              />
-              <div className="min-w-0 flex-1">
-                <p className="flex items-center gap-1.5 text-sm font-semibold">
-                  <span>My status</span>
-                  {myStatuses[0]?.visibility === 'PRIVATE' && (
-                    <Lock className="h-3 w-3 text-[#667781]" />
-                  )}
-                  {myStatuses[0]?.songData && (
-                    <Music className="h-3 w-3 text-[var(--vc-accent)]" />
-                  )}
-                </p>
-                <p className="text-xs text-[#667781] dark:text-[#8696A0]">
-                  {myStatuses.length > 0
-                    ? `${myStatuses.length} active · ${formatRelativeTime(myStatuses[0].createdAt)}`
-                    : 'Tap to add a status update'}
-                </p>
-              </div>
-            </button>
 
-            {otherStatuses.length > 0 && (
-              <div className="mt-2 space-y-1">
-                {otherStatuses.map((st, idx) => {
-                  const seen = (st.viewedBy || []).includes(myUid);
-                  return (
-                    <button
-                      key={st.id}
-                      type="button"
-                      onClick={() => openViewer(st)}
-                      style={{ animationDelay: `${Math.min(idx, 8) * 40}ms` }}
-                      className="vc-row-in vc-row-press flex w-full items-center gap-3 rounded-lg px-1 py-2 text-left hover:bg-[#F5F6F6] dark:hover:bg-[#202C33]/60"
-                    >
-                      <Avatar
-                        name={st.authorName}
-                        src={st.authorPhotoUrl}
-                        size={44}
-                        ringColor={seen ? '#8696A0' : 'var(--vc-accent)'}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="flex items-center gap-1.5 truncate text-sm font-medium">
-                          <span className="truncate">{st.authorName}</span>
-                          {st.visibility === 'PRIVATE' && (
-                            <Lock className="h-3 w-3 shrink-0 text-[#667781]" />
-                          )}
-                          {st.songData && (
-                            <Music className="h-3 w-3 shrink-0 text-[var(--vc-accent)]" />
-                          )}
-                        </p>
-                        <p className="text-xs text-[#667781] dark:text-[#8696A0]">
-                          {formatRelativeTime(st.createdAt)}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
+            {/* My Status Row */}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  myGroup ? openGroupViewer(myGroup) : setShowStatusComposer(true)
+                }
+                className="vc-row-press flex min-w-0 flex-1 items-center gap-3 rounded-lg px-1 py-2 text-left hover:bg-[#F5F6F6] dark:hover:bg-[#202C33]/60"
+              >
+                <div className="relative shrink-0">
+                  <SegmentedRingAvatar
+                    name={myName}
+                    src={myPhotoUrl}
+                    size={44}
+                    segments={myGroup?.items || []}
+                    myUid={myUid}
+                    isMine
+                  />
+                  {!myGroup && (
+                    <span className="absolute bottom-0 right-0 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white dark:border-[#111B21] bg-[#25D366] text-[#0B141A]">
+                      <Plus className="h-3 w-3 stroke-[3]" />
+                    </span>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="flex items-center gap-1.5 text-sm font-semibold">
+                    <span>My status</span>
+                    {myGroup?.latest.visibility === 'PRIVATE' && (
+                      <Lock className="h-3 w-3 text-[#667781]" />
+                    )}
+                    {myGroup?.latest.songData && (
+                      <Music className="h-3 w-3 text-[var(--vc-accent)]" />
+                    )}
+                  </p>
+                  <p className="text-xs text-[#667781] dark:text-[#8696A0]">
+                    {myGroup
+                      ? `${myGroup.items.length} active · ${formatRelativeTime(myGroup.latest.createdAt)}${
+                          formatStatusTimeRemaining(myGroup.latest, nowMs)
+                            ? ` · ${formatStatusTimeRemaining(myGroup.latest, nowMs)}`
+                            : ''
+                        }`
+                      : 'Tap to add status update'}
+                  </p>
+                </div>
+              </button>
+              {myGroup && (
+                <button
+                  type="button"
+                  onClick={() => setShowStatusComposer(true)}
+                  className="vc-press flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#F0F2F5] dark:bg-[#202C33] text-[#111B21] dark:text-[#E9EDEF] hover:opacity-85"
+                  title="Add another status"
+                  aria-label="Add another status"
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+
+            {otherRecentGroups.length > 0 && (
+              <div className="mt-4">
+                <p className="mb-1.5 px-1 text-[11px] font-semibold uppercase tracking-wide text-[#667781] dark:text-[#8696A0]">
+                  Recent updates
+                </p>
+                <div className="space-y-0.5">
+                  {otherRecentGroups.map((g, i) => renderGroupRow(g, i))}
+                </div>
+              </div>
+            )}
+
+            {otherViewedGroups.length > 0 && (
+              <div className="mt-4">
+                <p className="mb-1.5 px-1 text-[11px] font-semibold uppercase tracking-wide text-[#667781] dark:text-[#8696A0]">
+                  Viewed updates
+                </p>
+                <div className="space-y-0.5 opacity-80">
+                  {otherViewedGroups.map((g, i) => renderGroupRow(g, i))}
+                </div>
               </div>
             )}
           </div>
@@ -433,8 +805,8 @@ export function UpdatesView({
         </div>
       </div>
 
-      {/* Right Detail Pane */}
-      <div className="hidden lg:flex flex-1 flex-col bg-[#F7F8FA] dark:bg-[#0B141A]">
+      {/* Right Detail Pane: Channel OR Interactive Status Story Cards */}
+      <div className="hidden lg:flex flex-1 flex-col bg-[#F7F8FA] dark:bg-[#0B141A] overflow-hidden">
         {activeChannel ? (
           <>
             <header className="flex h-[60px] items-center justify-between border-b border-[#E9EDEF] dark:border-[#222D34] bg-white dark:bg-[#111B21] px-5">
@@ -444,14 +816,23 @@ export function UpdatesView({
                   {activeChannel.followerCount} followers · {activeChannel.description || 'Public channel'}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => onToggleFollowChannel(activeChannel)}
-                className="rounded-lg px-4 py-1.5 text-xs font-semibold text-white"
-                style={{ backgroundColor: 'var(--vc-accent)' }}
-              >
-                {(activeChannel.followerUids || []).includes(myUid) ? 'Following' : 'Follow'}
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveChannelId(null)}
+                  className="rounded-lg px-3 py-1.5 text-xs font-medium text-[#667781] hover:bg-[#F0F2F5] dark:hover:bg-[#202C33]"
+                >
+                  Back to Status
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onToggleFollowChannel(activeChannel)}
+                  className="rounded-lg px-4 py-1.5 text-xs font-semibold text-white"
+                  style={{ backgroundColor: 'var(--vc-accent)' }}
+                >
+                  {(activeChannel.followerUids || []).includes(myUid) ? 'Following' : 'Follow'}
+                </button>
+              </div>
             </header>
             <div className="flex-1 overflow-y-auto vc-scroll p-6 space-y-3">
               {channelPosts.length === 0 ? (
@@ -521,12 +902,114 @@ export function UpdatesView({
             )}
           </>
         ) : (
-          <div className="flex flex-1 flex-col items-center justify-center p-10 text-center">
-            <Radio className="vc-float-gentle h-10 w-10 text-[#8696A0]/60 mb-3" />
-            <h3 className="font-display text-lg font-semibold">Status &amp; Channels</h3>
-            <p className="mt-1 max-w-sm text-sm text-[#667781] dark:text-[#8696A0]">
-              Share a 24-hour status story with music &amp; audience privacy, or select a public channel on the left.
-            </p>
+          <div className="flex flex-1 flex-col overflow-y-auto vc-scroll p-6 xl:p-8">
+            <div className="mb-6 flex items-end justify-between">
+              <div>
+                <h3 className="font-display text-2xl font-bold tracking-tight text-[#111B21] dark:text-[#E9EDEF]">
+                  Status Stories
+                </h3>
+                <p className="mt-1 text-sm text-[#667781] dark:text-[#8696A0]">
+                  Tap any card to watch 24-hour stories, react, or reply directly in chat.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowStatusComposer(true)}
+                className="vc-press inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white shadow-xs"
+                style={{ backgroundColor: 'var(--vc-accent)' }}
+              >
+                <Plus className="h-4 w-4" /> Post status
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
+              {/* Create Status Card */}
+              <button
+                type="button"
+                onClick={() => setShowStatusComposer(true)}
+                className="vc-card-hover group relative flex h-56 flex-col items-center justify-center gap-3 overflow-hidden rounded-2xl border-2 border-dashed border-[#D1D7DB] dark:border-[#2A3942] bg-white dark:bg-[#111B21] p-4 text-center hover:border-[var(--vc-accent)]"
+              >
+                <div className="relative">
+                  <Avatar name={myName} src={myPhotoUrl} size={60} />
+                  <span className="absolute -bottom-1 -right-1 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white dark:border-[#111B21] bg-[#25D366] text-[#0B141A]">
+                    <Plus className="h-3.5 w-3.5 stroke-[3]" />
+                  </span>
+                </div>
+                <div>
+                  <p className="text-sm font-semibold text-[#111B21] dark:text-[#E9EDEF]">
+                    Add status
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[#667781] dark:text-[#8696A0]">
+                    Text, photo, GIF or music
+                  </p>
+                </div>
+              </button>
+
+              {/* Story Cards for every active author */}
+              {allGroups.map((group) => {
+                const st = group.latest;
+                const isMine = group.authorId === myUid;
+                return (
+                  <button
+                    key={group.authorId}
+                    type="button"
+                    onClick={() => openGroupViewer(group)}
+                    style={{ backgroundColor: argbHexToCss(st.backgroundColorHex) }}
+                    className="vc-card-rise vc-card-hover group relative flex h-56 flex-col justify-between overflow-hidden rounded-2xl p-3.5 text-left text-white shadow-sm"
+                  >
+                    {st.mediaData && (
+                      <img
+                        src={st.mediaData}
+                        alt={st.text || group.authorName}
+                        className="absolute inset-0 h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                      />
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-b from-black/55 via-black/15 to-black/75" />
+
+                    <div className="relative z-10 flex items-start justify-between">
+                      <SegmentedRingAvatar
+                        name={group.authorName}
+                        src={group.authorPhotoUrl}
+                        size={36}
+                        segments={group.items}
+                        myUid={myUid}
+                        isMine={isMine}
+                      />
+                      <div className="flex items-center gap-1">
+                        {st.songData && (
+                          <span className="rounded-full bg-black/50 p-1 backdrop-blur-xs">
+                            <Music className="h-3 w-3 text-[#25D366]" />
+                          </span>
+                        )}
+                        {group.items.length > 1 && (
+                          <span className="rounded-full bg-black/55 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold backdrop-blur-xs">
+                            {group.items.length}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {!st.mediaData && st.text && (
+                      <p className="relative z-10 line-clamp-3 font-display text-sm font-bold leading-snug drop-shadow-sm">
+                        {st.text}
+                      </p>
+                    )}
+
+                    <div className="relative z-10">
+                      <p className="truncate text-xs font-semibold">
+                        {isMine ? 'My status' : group.authorName}
+                      </p>
+                      <p className="text-[10.5px] text-white/80">
+                        {formatRelativeTime(st.createdAt)}
+                        {formatStatusTimeRemaining(st, nowMs)
+                          ? ` · ${formatStatusTimeRemaining(st, nowMs)}`
+                          : ''}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
       </div>
@@ -758,9 +1241,12 @@ export function UpdatesView({
         </ModalShell>
       )}
 
-      {/* Status Viewer Overlay */}
-      {liveViewerStatus && (
-        <div className="vc-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4">
+      {/* Full Story Sequence Viewer Overlay */}
+      {liveViewerStatus && activeGroup && (
+        <div
+          className="vc-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/92 p-2 sm:p-4"
+          onClick={closeViewer}
+        >
           {liveViewerStatus.songData && (
             <audio
               ref={songAudioRef}
@@ -770,51 +1256,119 @@ export function UpdatesView({
               onPause={() => setSongPlaying(false)}
             />
           )}
+
+          {/* Desktop Prev Arrow */}
+          {(clampedIndex > 0 || activeGroupPos > 0) && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                goPrevStory();
+              }}
+              className="hidden sm:flex mr-3 h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/15 text-white backdrop-blur-md hover:bg-white/25"
+              aria-label="Previous status"
+            >
+              <ChevronLeft className="h-6 w-6" />
+            </button>
+          )}
+
           <div
-            className="vc-modal-pop relative flex h-[82vh] w-full max-w-md flex-col justify-between overflow-hidden rounded-2xl p-6 text-white"
+            className="vc-modal-pop relative flex h-[86vh] w-full max-w-md flex-col justify-between overflow-hidden rounded-2xl p-4 sm:p-5 text-white shadow-2xl"
             style={{ backgroundColor: argbHexToCss(liveViewerStatus.backgroundColorHex) }}
+            onClick={(e) => e.stopPropagation()}
+            onPointerDown={(e) => {
+              const target = e.target as HTMLElement | null;
+              if (target?.closest('button, input, form, a')) return;
+              setIsPaused(true);
+            }}
+            onPointerUp={() => setIsPaused(false)}
+            onPointerLeave={() => setIsPaused(false)}
           >
             {liveViewerStatus.mediaData && (
               <img
                 src={liveViewerStatus.mediaData}
                 alt="Status media"
-                className="absolute inset-0 h-full w-full object-cover"
+                className="absolute inset-0 h-full w-full object-cover select-none"
               />
             )}
-            <div className="absolute inset-0 bg-gradient-to-b from-black/55 via-transparent to-black/65" />
+            <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-transparent to-black/75 pointer-events-none" />
 
-            <div className="relative z-10 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
+            {/* Left/Right tap zones for quick story stepping */}
+            <button
+              type="button"
+              onClick={goPrevStory}
+              className="absolute inset-y-20 left-0 z-10 w-1/3 cursor-pointer opacity-0"
+              aria-label="Previous story"
+            />
+            <button
+              type="button"
+              onClick={goNextStory}
+              className="absolute inset-y-20 right-0 z-10 w-1/3 cursor-pointer opacity-0"
+              aria-label="Next story"
+            />
+
+            {/* Header: Segmented progress bars + Author info */}
+            <div className="relative z-20 space-y-2.5">
+              <div className="flex items-center gap-1">
+                {activeGroup.items.map((seg, i) => {
+                  const pct = i < clampedIndex ? 100 : i === clampedIndex ? storyProgress : 0;
+                  return (
+                    <div
+                      key={seg.id}
+                      className="h-[3px] flex-1 overflow-hidden rounded-full bg-white/30"
+                    >
+                      <div
+                        className="h-full rounded-full bg-white transition-[width] duration-75 ease-linear"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2.5">
                   <Avatar
                     name={liveViewerStatus.authorName}
                     src={liveViewerStatus.authorPhotoUrl}
                     size={36}
                   />
-                  <div>
-                    <p className="flex items-center gap-1.5 text-sm font-semibold">
-                      <span>{liveViewerStatus.authorName}</span>
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-1.5 truncate text-sm font-semibold">
+                      <span className="truncate">
+                        {liveViewerStatus.authorId === myUid ? 'My status' : liveViewerStatus.authorName}
+                      </span>
                       {liveViewerStatus.statusType === 'GIF' && (
                         <span className="rounded bg-black/50 px-1.5 py-0.5 text-[9px] font-bold">
                           GIF
                         </span>
                       )}
                       {liveViewerStatus.visibility === 'PRIVATE' && (
-                        <Lock className="h-3 w-3 text-white/80" />
+                        <Lock className="h-3 w-3 shrink-0 text-white/80" />
                       )}
                     </p>
                     <p className="text-xs text-white/80">
                       {formatRelativeTime(liveViewerStatus.createdAt)}
+                      {formatStatusTimeRemaining(liveViewerStatus, nowMs)
+                        ? ` · ${formatStatusTimeRemaining(liveViewerStatus, nowMs)}`
+                        : ''}
                     </p>
                   </div>
                 </div>
-                <div className="flex items-center gap-1">
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setIsPaused((p) => !p)}
+                    className="rounded-lg p-2 hover:bg-white/15"
+                    aria-label={isPaused ? 'Resume status' : 'Pause status'}
+                  >
+                    {isPaused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
+                  </button>
                   {liveViewerStatus.authorId === myUid && (
                     <button
                       type="button"
                       onClick={() => {
                         onDeleteStatus(liveViewerStatus.id);
-                        setViewerStatus(null);
                       }}
                       className="rounded-lg p-2 hover:bg-white/15"
                       aria-label="Delete status"
@@ -824,7 +1378,7 @@ export function UpdatesView({
                   )}
                   <button
                     type="button"
-                    onClick={() => setViewerStatus(null)}
+                    onClick={closeViewer}
                     className="rounded-lg p-2 hover:bg-white/15"
                     aria-label="Close"
                   >
@@ -844,7 +1398,7 @@ export function UpdatesView({
                   ) : (
                     <Play className="h-3.5 w-3.5 shrink-0" />
                   )}
-                  <Music className="h-3 w-3 shrink-0 text-emerald-300" />
+                  <Music className="h-3 w-3 shrink-0 text-[#25D366]" />
                   <span className="truncate font-medium">
                     {liveViewerStatus.songTitle || 'Audio clip'}
                     {liveViewerStatus.songArtist ? ` · ${liveViewerStatus.songArtist}` : ''}
@@ -853,13 +1407,23 @@ export function UpdatesView({
               )}
             </div>
 
+            {/* Center Text Overlay */}
             {liveViewerStatus.text && (
-              <p className="relative z-10 text-center font-display text-2xl font-bold drop-shadow-md">
+              <p className="relative z-10 px-2 text-center font-display text-2xl font-bold drop-shadow-md pointer-events-none">
                 {liveViewerStatus.text}
               </p>
             )}
 
-            <div className="relative z-10 space-y-2">
+            {/* Footer: Viewers (mine) OR Reactions + Direct Reply Bar (others) */}
+            <div className="relative z-20 space-y-2.5">
+              {replySentToast && (
+                <div className="flex justify-center">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#25D366] px-3 py-1 text-xs font-semibold text-[#0B141A] shadow-md">
+                    <Check className="h-3.5 w-3.5" /> Reply sent to chat
+                  </span>
+                </div>
+              )}
+
               {liveViewerStatus.authorId === myUid ? (
                 <>
                   {showViewersList && (
@@ -917,26 +1481,63 @@ export function UpdatesView({
                   </button>
                 </>
               ) : (
-                <div className="flex items-center gap-1.5">
-                  {QUICK_REACTIONS.slice(0, 5).map((em, idx) => (
-                    <button
-                      key={em}
-                      type="button"
-                      onClick={() => onReactStatus(liveViewerStatus, em)}
-                      style={{ animationDelay: `${idx * 45}ms` }}
-                      className={`vc-emoji-stagger vc-press rounded-full px-2.5 py-1 text-base backdrop-blur-sm ${
-                        liveViewerStatus.reactions?.[myUid] === em
-                          ? 'bg-white/40 ring-1 ring-white'
-                          : 'bg-white/15 hover:bg-white/25'
-                      }`}
-                    >
-                      {em}
-                    </button>
-                  ))}
-                </div>
+                <>
+                  <div className="flex items-center justify-center gap-1.5">
+                    {QUICK_REACTIONS.slice(0, 5).map((em, idx) => (
+                      <button
+                        key={em}
+                        type="button"
+                        onClick={() => onReactStatus(liveViewerStatus, em)}
+                        style={{ animationDelay: `${idx * 45}ms` }}
+                        className={`vc-emoji-stagger vc-press rounded-full px-2.5 py-1 text-base backdrop-blur-sm ${
+                          liveViewerStatus.reactions?.[myUid] === em
+                            ? 'bg-white/40 ring-1 ring-white'
+                            : 'bg-black/35 hover:bg-white/25'
+                        }`}
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
+                  {onReplyStatus && (
+                    <form onSubmit={handleSendReply} className="flex items-center gap-2">
+                      <input
+                        value={replyDraft}
+                        onChange={(e) => setReplyDraft(e.target.value)}
+                        onFocus={() => setReplyFocused(true)}
+                        onBlur={() => setReplyFocused(false)}
+                        placeholder={`Reply to ${liveViewerStatus.authorName}…`}
+                        className="flex-1 rounded-full bg-white/15 px-4 py-2 text-xs text-white placeholder:text-white/70 backdrop-blur-md outline-none ring-1 ring-white/25 focus:ring-white/60"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!replyDraft.trim() || sendingReply}
+                        className="vc-press flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-[#0B141A] disabled:opacity-45"
+                        aria-label="Send reply"
+                      >
+                        <SendHorizontal className="h-4 w-4" />
+                      </button>
+                    </form>
+                  )}
+                </>
               )}
             </div>
           </div>
+
+          {/* Desktop Next Arrow */}
+          {(clampedIndex < activeGroup.items.length - 1 || activeGroupPos < allGroups.length - 1) && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                goNextStory();
+              }}
+              className="hidden sm:flex ml-3 h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/15 text-white backdrop-blur-md hover:bg-white/25"
+              aria-label="Next status"
+            >
+              <ChevronRight className="h-6 w-6" />
+            </button>
+          )}
         </div>
       )}
     </div>

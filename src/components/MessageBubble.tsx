@@ -25,6 +25,8 @@ import { formatDuration, formatTimeShort } from '../lib/media';
 import type { ChatMessage, ChatThread } from '../types';
 import { parsePollVoteIndices, QUICK_REACTIONS } from '../types';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
+import { extractFirstUrl, LinkifiedText, LinkPreviewCard } from './LinkPreview';
+import type { PhotoViewerItem } from './PhotoViewerModal';
 
 interface MessageBubbleProps {
   message: ChatMessage;
@@ -44,6 +46,9 @@ interface MessageBubbleProps {
   onDeleteForMe: (msg: ChatMessage) => void;
   onDeleteForEveryone: (msg: ChatMessage) => void;
   onPlayEffect?: (effect: string) => void;
+  onOpenPhoto?: (item: PhotoViewerItem) => void;
+  favoriteStickerUrls?: Set<string>;
+  onToggleFavoriteSticker?: (url: string, title: string, makeFavorite: boolean) => void;
 }
 
 export function MessageBubble({
@@ -64,6 +69,9 @@ export function MessageBubble({
   onDeleteForMe,
   onDeleteForEveryone,
   onPlayEffect,
+  onOpenPhoto,
+  favoriteStickerUrls,
+  onToggleFavoriteSticker,
 }: MessageBubbleProps) {
   const [contextMenuPos, setContextMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [reactOpen, setReactOpen] = useState(false);
@@ -161,6 +169,29 @@ export function MessageBubble({
             label: copied ? 'Copied' : 'Copy',
             icon: <Copy className="h-4 w-4" />,
             onClick: handleCopy,
+          },
+        ]
+      : []),
+    ...(!message.deletedForEveryone && message.messageType === 'STICKER' && message.mediaData && onToggleFavoriteSticker
+      ? [
+          {
+            id: 'fav-sticker',
+            label: favoriteStickerUrls?.has(message.mediaData)
+              ? 'Remove from saved stickers'
+              : 'Add to saved stickers',
+            icon: (
+              <Star
+                className={`h-4 w-4 ${
+                  favoriteStickerUrls?.has(message.mediaData) ? 'text-amber-500 fill-amber-500' : ''
+                }`}
+              />
+            ),
+            onClick: () =>
+              onToggleFavoriteSticker(
+                message.mediaData!,
+                message.text || 'Sticker',
+                !favoriteStickerUrls?.has(message.mediaData!),
+              ),
           },
         ]
       : []),
@@ -382,19 +413,62 @@ export function MessageBubble({
                 </button>
               )}
               {isFramelessSticker && message.mediaData && (
-                <div className="vc-sticker-pop py-0.5">
+                <div className="vc-sticker-pop relative py-0.5">
                   <img
                     src={message.mediaData}
                     alt={message.text || 'Sticker'}
                     referrerPolicy="no-referrer"
                     className="h-[168px] w-[168px] object-contain select-none drop-shadow-sm"
                   />
+                  {onToggleFavoriteSticker && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onToggleFavoriteSticker(
+                          message.mediaData!,
+                          message.text || 'Sticker',
+                          !favoriteStickerUrls?.has(message.mediaData!),
+                        )
+                      }
+                      className={`absolute right-1 top-1 rounded-full bg-black/55 p-1.5 text-white shadow-sm backdrop-blur-xs transition-opacity ${
+                        favoriteStickerUrls?.has(message.mediaData)
+                          ? 'opacity-90'
+                          : 'opacity-0 group-hover:opacity-100'
+                      }`}
+                      title={
+                        favoriteStickerUrls?.has(message.mediaData)
+                          ? 'Remove from saved stickers'
+                          : 'Save sticker'
+                      }
+                      aria-label="Save sticker"
+                    >
+                      <Star
+                        className={`h-3.5 w-3.5 ${
+                          favoriteStickerUrls?.has(message.mediaData)
+                            ? 'fill-amber-400 text-amber-400'
+                            : 'text-white'
+                        }`}
+                      />
+                    </button>
+                  )}
                 </div>
               )}
 
               {(message.messageType === 'IMAGE' || message.messageType === 'GIF') &&
                 message.mediaData && (
-                  <div className="relative mb-1.5 overflow-hidden rounded-md">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenPhoto?.({
+                        url: message.mediaData!,
+                        caption: message.text || undefined,
+                        senderName: isMe ? 'You' : message.senderName,
+                        timestamp: formatTimeShort(message.createdAt),
+                        isGif: message.messageType === 'GIF',
+                      })
+                    }
+                    className="relative mb-1.5 block w-full overflow-hidden rounded-md cursor-zoom-in"
+                  >
                     <img
                       src={message.mediaData}
                       alt={message.text || (message.messageType === 'GIF' ? 'GIF' : 'Shared photo')}
@@ -406,7 +480,7 @@ export function MessageBubble({
                         GIF
                       </span>
                     )}
-                  </div>
+                  </button>
                 )}
 
               {message.messageType === 'STICKER' && !isFramelessSticker && message.mediaData && (
@@ -600,11 +674,17 @@ export function MessageBubble({
                 !isFramelessSticker &&
                 message.messageType !== 'STICKER' &&
                 message.messageType !== 'DOCUMENT' &&
-                message.messageType !== 'SPLIT_BILL' && (
-                  <p className="whitespace-pre-wrap break-words text-[14.2px] leading-[1.42]">
-                    {message.text}
-                  </p>
-                )}
+                message.messageType !== 'SPLIT_BILL' && (() => {
+                  const firstUrl = extractFirstUrl(message.text);
+                  return (
+                    <>
+                      <p className="whitespace-pre-wrap break-words text-[14.2px] leading-[1.42]">
+                        <LinkifiedText text={message.text} />
+                      </p>
+                      {firstUrl && <LinkPreviewCard url={firstUrl} />}
+                    </>
+                  );
+                })()}
             </>
           )}
 
@@ -632,7 +712,7 @@ export function MessageBubble({
               <span className="font-mono-tabular">{formatTimeShort(message.createdAt)}</span>
               {isMe && !message.deletedForEveryone && (
                 showBlueTicks ? (
-                  <CheckCheck className="h-3.5 w-3.5 text-[#53BDEB]" />
+                  <CheckCheck className="h-3.5 w-3.5 text-[#34B7F1]" />
                 ) : (
                   <Check className="h-3.5 w-3.5" />
                 )

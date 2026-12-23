@@ -40,6 +40,7 @@ import {
   ScheduleMessageModal,
   SplitBillModal,
 } from './components/Modals';
+import { PhotoViewerModal, type PhotoViewerItem } from './components/PhotoViewerModal';
 import { SettingsModal } from './components/SettingsModal';
 import { StarredMessagesModal, type StarredEntry } from './components/StarredMessagesModal';
 import { ThemeStudioModal } from './components/ThemeStudioModal';
@@ -78,6 +79,8 @@ import {
   pinMessageToChat,
   postStatus,
   postToChannel,
+  purgeExpiredOwnStatuses,
+  recordStickerUsed,
   removeGroupMember,
   saveChatList,
   saveScheduledMessage,
@@ -93,6 +96,7 @@ import {
   toggleSplitBillPaid,
   toggleStarMessage,
   toggleStatusReaction,
+  toggleStickerFavorite,
   updateCallSessionStatus,
   updateCommunity,
   updateGroupInfo,
@@ -136,12 +140,13 @@ import type {
   Community,
   CustomChatList,
   MessageSearchHit,
+  SavedSticker,
   ScheduledMessageItem,
   StatusUpdate,
   UserPrivate,
   UserPublic,
 } from './types';
-import { getAccentPalette, isChatUnread, resolveChatDisplayName } from './types';
+import { getAccentPalette, isChatUnread, isStatusExpiredAt, resolveChatDisplayName } from './types';
 
 type TabKey = 'chats' | 'updates' | 'communities' | 'calls';
 
@@ -159,6 +164,7 @@ export default function App() {
   const [callLogs, setCallLogs] = useState<CallLog[]>([]);
   const [chatLists, setChatLists] = useState<CustomChatList[]>([]);
   const [scheduledMessages, setScheduledMessages] = useState<ScheduledMessageItem[]>([]);
+  const [savedStickers, setSavedStickers] = useState<SavedSticker[]>([]);
   const [callSessions, setCallSessions] = useState<CallSession[]>([]);
 
   const [tab, setTab] = useState<TabKey>('chats');
@@ -178,6 +184,7 @@ export default function App() {
   const [showPinSetup, setShowPinSetup] = useState(false);
   const [scheduleDraft, setScheduleDraft] = useState<string | null>(null);
   const [forwardingMsg, setForwardingMsg] = useState<ChatMessage | null>(null);
+  const [photoViewerItem, setPhotoViewerItem] = useState<PhotoViewerItem | null>(null);
   const [initError, setInitError] = useState<string | null>(null);
   const [customWallpaperUrl, setCustomWallpaperUrl] = useState<string | null>(() => loadCustomWallpaper());
   const [chatWallpapers, setChatWallpapers] = useState<Record<string, string>>(() => loadChatWallpapers());
@@ -501,13 +508,16 @@ export default function App() {
       shared: [],
     };
     const emitMergedStatuses = () => {
-      const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+      const nowMs = Date.now();
+      if (statusBuckets.mine.some((s) => isStatusExpiredAt(s, nowMs))) {
+        void purgeExpiredOwnStatuses(statusBuckets.mine);
+      }
       const byId = new Map<string, StatusUpdate>();
       for (const bucket of [statusBuckets.pub, statusBuckets.mine, statusBuckets.shared]) {
         for (const s of bucket) byId.set(s.id, s);
       }
       const merged = Array.from(byId.values())
-        .filter((s) => !s.createdAt || s.createdAt.toMillis() >= cutoff)
+        .filter((s) => !isStatusExpiredAt(s, nowMs))
         .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
       setStatuses(merged);
     };
@@ -611,6 +621,21 @@ export default function App() {
       () => {},
     );
 
+    const unsubSavedStickers = onSnapshot(
+      query(collection(db, 'users', uid, 'saved_stickers'), limit(80)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({
+            id: d.id,
+            ...(d.data({ serverTimestamps: 'estimate' }) as Omit<SavedSticker, 'id'>),
+          }))
+          .sort((a, b) => (b.lastUsedMillis || 0) - (a.lastUsedMillis || 0))
+          .slice(0, 80);
+        setSavedStickers(list);
+      },
+      () => {},
+    );
+
     const unsubCallSessions = onSnapshot(
       query(collection(db, 'call_sessions'), where('memberUids', 'array-contains', uid), limit(10)),
       (snap) => {
@@ -631,6 +656,7 @@ export default function App() {
       unsubCalls();
       unsubLists();
       unsubScheduled();
+      unsubSavedStickers();
       unsubCallSessions();
       chatsInitializedRef.current = false;
       lastChatMetaRef.current = new Map();
@@ -956,9 +982,16 @@ export default function App() {
     );
   }
 
-  const navItems: { key: TabKey; label: string; icon: typeof MessageSquare; badge?: number }[] = [
+  const hasUnseenStatuses = statuses.some(
+    (s) =>
+      s.authorId !== uid &&
+      !isStatusExpiredAt(s) &&
+      !(s.viewedBy || []).includes(uid),
+  );
+
+  const navItems: { key: TabKey; label: string; icon: typeof MessageSquare; badge?: number; dot?: boolean }[] = [
     { key: 'chats', label: 'Chats', icon: MessageSquare, badge: unreadChatsCount },
-    { key: 'updates', label: 'Updates', icon: CircleDot },
+    { key: 'updates', label: 'Updates', icon: CircleDot, dot: hasUnseenStatuses },
     { key: 'communities', label: 'Communities', icon: Users },
     { key: 'calls', label: 'Calls', icon: Phone },
   ];
@@ -1052,6 +1085,12 @@ export default function App() {
                   >
                     {item.badge}
                   </span>
+                ) : item.dot ? (
+                  <span
+                    className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full border-2 border-[#F0F2F5] dark:border-[#202C33]"
+                    style={{ backgroundColor: '#25D366' }}
+                    aria-label="New status updates"
+                  />
                 ) : null}
               </button>
             );
@@ -1174,6 +1213,7 @@ export default function App() {
                     chat={activeChat}
                     messages={messages}
                     scheduledMessages={scheduledMessages.filter((s) => s.chatId === activeChat.id)}
+                    savedStickers={savedStickers}
                     myUid={uid}
                     myName={myName}
                     selfPhotoUrl={profile?.photoUrl || user.photoURL}
@@ -1236,6 +1276,11 @@ export default function App() {
                     onOpenSplitBill={() => setShowSplitBill(true)}
                     onOpenSchedule={(draft) => setScheduleDraft(draft)}
                     onTyping={(typing) => void updateTypingStatus(activeChat.id, typing)}
+                    onOpenPhoto={(item) => setPhotoViewerItem(item)}
+                    onToggleFavoriteSticker={(url, title, makeFav) =>
+                      void toggleStickerFavorite(url, title, makeFav)
+                    }
+                    onRecordStickerUsed={(url, title) => void recordStickerUsed(url, title)}
                   />
                   </div>
                   {showInfo && (
@@ -1274,6 +1319,7 @@ export default function App() {
                         setActiveChatId(null);
                         setShowInfo(false);
                       }}
+                      onOpenPhoto={(item) => setPhotoViewerItem(item)}
                     />
                   )}
                 </>
@@ -1334,6 +1380,50 @@ export default function App() {
               }
               onMarkStatusViewed={(s) => void markStatusViewed(s)}
               onReactStatus={(s, em) => void toggleStatusReaction(s, em)}
+              onReplyStatus={async (st, replyText) => {
+                const author =
+                  publicUsers.find((u) => u.userId === st.authorId) || {
+                    id: st.authorId,
+                    userId: st.authorId,
+                    displayName: st.authorName || 'VerdeChat User',
+                    about: '',
+                    photoUrl: st.authorPhotoUrl || null,
+                    discoverable: true,
+                    online: false,
+                  };
+                const targetChatId = await openOrCreateDirectChat(author, myName);
+                const existingChat = chats.find((c) => c.id === targetChatId);
+                const targetChat: ChatThread = existingChat || {
+                  id: targetChatId,
+                  chatType: 'DIRECT',
+                  title: author.displayName,
+                  createdBy: uid,
+                  memberUids: [uid, author.userId],
+                  adminUids: [uid, author.userId],
+                  memberNames: { [uid]: myName, [author.userId]: author.displayName },
+                  lastMessageText: '',
+                  lastMessageType: 'TEXT',
+                  lastMessageSenderId: uid,
+                  lastMessageSenderName: myName,
+                  lastMessageReadBy: [uid],
+                  archivedBy: [],
+                  pinnedBy: [],
+                  mutedBy: [],
+                  favoritedBy: [],
+                  typingUids: [],
+                  disappearingSeconds: 0,
+                };
+                const preview = (st.text || (st.statusType === 'GIF' ? 'GIF status' : 'Photo status')).slice(0, 60);
+                await sendMessage({
+                  chat: targetChat,
+                  senderName: myName,
+                  messageType: 'TEXT',
+                  text: `Replied to status ("${preview}"): ${replyText}`,
+                });
+                if (soundPrefsRef.current.sendEnabled) {
+                  playSendSound(soundPrefsRef.current.volume);
+                }
+              }}
               onDeleteStatus={(id) => void deleteStatus(id)}
               onCreateChannel={(n, d) => createChannel(n, d)}
               onToggleFollowChannel={(ch) => void toggleFollowChannel(ch)}
@@ -1390,11 +1480,18 @@ export default function App() {
                 className="vc-press relative flex flex-col items-center gap-0.5 px-2 py-1 text-[11px] font-medium"
               >
                 <span
-                  className={`flex h-7 w-14 items-center justify-center rounded-full transition-colors ${
+                  className={`relative flex h-7 w-14 items-center justify-center rounded-full transition-colors ${
                     active ? 'bg-[var(--vc-chip-bg)] text-[var(--vc-chip-text)]' : 'text-[#54656F] dark:text-[#AEBAC1]'
                   }`}
                 >
                   <Icon className="h-5 w-5" />
+                  {item.dot && (
+                    <span
+                      className="absolute right-3.5 top-1 h-2 w-2 rounded-full border border-[#F0F2F5] dark:border-[#0B141A]"
+                      style={{ backgroundColor: '#25D366' }}
+                      aria-label="New status updates"
+                    />
+                  )}
                 </span>
                 <span className={active ? 'font-semibold text-[#111B21] dark:text-[#E9EDEF]' : 'text-[#54656F] dark:text-[#8696A0]'}>
                   {item.label}
@@ -1702,6 +1799,9 @@ export default function App() {
             rtcRef.current?.setCameraEnabled(!next);
           }}
         />
+      )}
+      {photoViewerItem && (
+        <PhotoViewerModal item={photoViewerItem} onClose={() => setPhotoViewerItem(null)} />
       )}
     </div>
   );

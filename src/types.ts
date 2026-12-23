@@ -252,6 +252,46 @@ export interface ScheduledMessageItem {
   createdAt?: Timestamp | null;
 }
 
+export interface SavedSticker {
+  id: string;
+  url: string;
+  title: string;
+  isFavorite: boolean;
+  lastUsedMillis: number;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export const STATUS_LIFETIME_MS = 24 * 60 * 60 * 1000;
+
+export function getStatusCreatedAtMillis(status: StatusUpdate): number | null {
+  if (status.createdAt?.toMillis) return status.createdAt.toMillis();
+  if (status.updatedAt?.toMillis) return status.updatedAt.toMillis();
+  return null;
+}
+
+export function getStatusExpiresAtMillis(status: StatusUpdate): number | null {
+  const createdMs = getStatusCreatedAtMillis(status);
+  return createdMs === null ? null : createdMs + STATUS_LIFETIME_MS;
+}
+
+export function isStatusExpiredAt(status: StatusUpdate, nowMs: number = Date.now()): boolean {
+  const createdMs = getStatusCreatedAtMillis(status);
+  if (createdMs === null) return false;
+  return nowMs - createdMs >= STATUS_LIFETIME_MS;
+}
+
+export function formatStatusTimeRemaining(status: StatusUpdate, nowMs: number = Date.now()): string | null {
+  const expiresMs = getStatusExpiresAtMillis(status);
+  if (expiresMs === null) return null;
+  const remainingMs = expiresMs - nowMs;
+  if (remainingMs <= 0) return 'Expired';
+  const totalMinutes = Math.max(1, Math.ceil(remainingMs / 60_000));
+  if (totalMinutes < 60) return `${totalMinutes}m left`;
+  const hours = Math.floor(totalMinutes / 60);
+  return `${hours}h left`;
+}
+
 export interface AccentThemePalette {
   id: string;
   label: string;
@@ -273,9 +313,9 @@ export const ACCENT_PALETTES: AccentThemePalette[] = [
     primary: '#00A884',
     darkPrimary: '#008069',
     deepPrimary: '#075E54',
-    lightOutgoingBubble: '#D9FDD3',
+    lightOutgoingBubble: '#DCF8C6',
     darkOutgoingBubble: '#005C4B',
-    chipBgLight: '#D8FDD2',
+    chipBgLight: '#DCF8C6',
     chipBgDark: '#0A332C',
     chipTextLight: '#008069',
     chipTextDark: '#25D366',
@@ -421,7 +461,7 @@ export const GRADIENT_WALLPAPERS: WallpaperPreset[] = [
 ];
 
 export const WALLPAPER_PRESETS: WallpaperPreset[] = [
-  { id: 'doodle', label: 'Classic Doodle', preview: ['#EFEAE2', '#DCD3C4'], css: '' },
+  { id: 'doodle', label: 'Classic Doodle', preview: ['#ECE5DD', '#DCD3C4'], css: '' },
   ...GRADIENT_WALLPAPERS,
 ];
 
@@ -529,7 +569,7 @@ export function getWallpaperBackgroundStyle(
   }
   if (wallpaperId.startsWith('pattern:')) {
     return {
-      backgroundColor: isDark ? '#0B141A' : '#EFEAE2',
+      backgroundColor: isDark ? '#0B141A' : '#ECE5DD',
       backgroundImage: buildPatternDataUrl(wallpaperId, isDark),
       backgroundRepeat: 'repeat',
     };
@@ -539,7 +579,7 @@ export function getWallpaperBackgroundStyle(
       backgroundImage: `url(${isDark ? doodleDarkUrl : doodleLightUrl})`,
       backgroundSize: '420px',
       backgroundRepeat: 'repeat',
-      backgroundColor: isDark ? '#0B141A' : '#EFEAE2',
+      backgroundColor: isDark ? '#0B141A' : '#ECE5DD',
     };
   }
   const preset = GRADIENT_WALLPAPERS.find((w) => w.id === wallpaperId);
@@ -550,7 +590,7 @@ export function getWallpaperBackgroundStyle(
     backgroundImage: `url(${isDark ? doodleDarkUrl : doodleLightUrl})`,
     backgroundSize: '420px',
     backgroundRepeat: 'repeat',
-    backgroundColor: isDark ? '#0B141A' : '#EFEAE2',
+    backgroundColor: isDark ? '#0B141A' : '#ECE5DD',
   };
 }
 

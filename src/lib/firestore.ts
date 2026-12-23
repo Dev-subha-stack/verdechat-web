@@ -33,7 +33,7 @@ import type {
   ThemeMode,
   UserPublic,
 } from '../types';
-import { togglePollVoteMap } from '../types';
+import { isStatusExpiredAt, togglePollVoteMap } from '../types';
 
 function requireUid(): string {
   const uid = auth.currentUser?.uid;
@@ -1001,6 +1001,39 @@ export async function deleteStatus(statusId: string): Promise<void> {
   }
 }
 
+const purgedExpiredStatusIds = new Set<string>();
+
+export async function purgeExpiredOwnStatuses(statuses?: StatusUpdate[]): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const nowMs = Date.now();
+  try {
+    let candidates: StatusUpdate[] = [];
+    if (statuses) {
+      candidates = statuses.filter((s) => s.authorId === uid && isStatusExpiredAt(s, nowMs));
+    } else {
+      const snap = await getDocs(query(collection(db, 'statuses'), where('authorId', '==', uid)));
+      candidates = snap.docs
+        .map((d) => ({
+          id: d.id,
+          ...(d.data({ serverTimestamps: 'estimate' }) as Omit<StatusUpdate, 'id'>),
+        }))
+        .filter((s) => isStatusExpiredAt(s, nowMs));
+    }
+    for (const st of candidates) {
+      if (!st.id || purgedExpiredStatusIds.has(st.id)) continue;
+      purgedExpiredStatusIds.add(st.id);
+      try {
+        await deleteDoc(doc(db, 'statuses', st.id));
+      } catch {
+        purgedExpiredStatusIds.delete(st.id);
+      }
+    }
+  } catch {
+    // Soft fail on background expiry cleanup
+  }
+}
+
 export async function createChannel(name: string, description: string): Promise<string> {
   const uid = requireUid();
   const channelId = makeId('ch', 16);
@@ -1323,6 +1356,111 @@ export async function deleteScheduledMessage(schedId: string): Promise<void> {
     await deleteDoc(doc(db, 'users', uid, 'scheduled_messages', schedId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `users/${uid}/scheduled_messages/${schedId}`);
+  }
+}
+
+async function savedStickerIdFor(url: string): Promise<string> {
+  const clean = url.trim();
+  const data = new TextEncoder().encode(clean);
+  if (typeof crypto !== 'undefined' && crypto.subtle?.digest) {
+    const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+    const hashHex = Array.from(new Uint8Array(hashBuffer))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+      .slice(0, 24);
+    return `stk_${hashHex}`;
+  }
+  // Deterministic fallback hash if subtle crypto is unavailable
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < clean.length; i += 1) {
+    const ch = clean.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  const part1 = (h1 >>> 0).toString(16).padStart(8, '0');
+  const part2 = (h2 >>> 0).toString(16).padStart(8, '0');
+  const part3 = ((h1 ^ h2) >>> 0).toString(16).padStart(8, '0');
+  return `stk_${part1}${part2}${part3}`;
+}
+
+export async function recordStickerUsed(url: string, title: string): Promise<void> {
+  const uid = requireUid();
+  const cleanUrl = url.trim();
+  if (!cleanUrl || cleanUrl.length > 900_000) return;
+  const cleanTitle = (title.trim() || 'Sticker').slice(0, 100);
+  const id = await savedStickerIdFor(cleanUrl);
+  const path = `users/${uid}/saved_stickers/${id}`;
+  const nowMs = Date.now();
+  try {
+    const ref = doc(db, 'users', uid, 'saved_stickers', id);
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        title: cleanTitle,
+        lastUsedMillis: nowMs,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        url: cleanUrl,
+        title: cleanTitle,
+        isFavorite: false,
+        lastUsedMillis: nowMs,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function toggleStickerFavorite(
+  url: string,
+  title: string,
+  makeFavorite: boolean,
+): Promise<void> {
+  const uid = requireUid();
+  const cleanUrl = url.trim();
+  if (!cleanUrl || cleanUrl.length > 900_000) {
+    throw new Error('Invalid sticker source.');
+  }
+  const cleanTitle = (title.trim() || 'Sticker').slice(0, 100);
+  const id = await savedStickerIdFor(cleanUrl);
+  const path = `users/${uid}/saved_stickers/${id}`;
+  const nowMs = Date.now();
+  try {
+    const ref = doc(db, 'users', uid, 'saved_stickers', id);
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        title: cleanTitle,
+        isFavorite: makeFavorite,
+        lastUsedMillis: nowMs,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        url: cleanUrl,
+        title: cleanTitle,
+        isFavorite: makeFavorite,
+        lastUsedMillis: nowMs,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteSavedSticker(stickerId: string): Promise<void> {
+  const uid = requireUid();
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'saved_stickers', stickerId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${uid}/saved_stickers/${stickerId}`);
   }
 }
 

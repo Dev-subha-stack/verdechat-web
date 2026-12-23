@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Archive,
   ArrowLeft,
@@ -7,6 +7,8 @@ import {
   BellOff,
   CalendarClock,
   Camera,
+  ChevronDown,
+  ChevronUp,
   FileAudio,
   FileText,
   Film,
@@ -39,7 +41,7 @@ import {
   formatDuration,
   isSameDay,
 } from '../lib/media';
-import type { ChatMessage, ChatThread, ScheduledMessageItem, UserPublic } from '../types';
+import type { ChatMessage, ChatThread, SavedSticker, ScheduledMessageItem, UserPublic } from '../types';
 import {
   EFFECT_OPTIONS,
   getWallpaperBackgroundStyle,
@@ -52,12 +54,14 @@ import { Avatar } from './Avatar';
 import { ContextMenu } from './ContextMenu';
 import { EffectParticlesOverlay } from './EffectParticlesOverlay';
 import { MessageBubble } from './MessageBubble';
+import type { PhotoViewerItem } from './PhotoViewerModal';
 import { StickerDrawer } from './StickerDrawer';
 
 interface ChatViewProps {
   chat: ChatThread;
   messages: ChatMessage[];
   scheduledMessages: ScheduledMessageItem[];
+  savedStickers?: SavedSticker[];
   myUid: string;
   myName: string;
   selfPhotoUrl?: string | null;
@@ -101,12 +105,16 @@ interface ChatViewProps {
   onOpenSplitBill: () => void;
   onOpenSchedule: (draftText: string) => void;
   onTyping: (typing: boolean) => void;
+  onOpenPhoto?: (item: PhotoViewerItem) => void;
+  onToggleFavoriteSticker?: (url: string, title: string, makeFavorite: boolean) => void;
+  onRecordStickerUsed?: (url: string, title: string) => void;
 }
 
 export function ChatView({
   chat,
   messages,
   scheduledMessages,
+  savedStickers = [],
   myUid,
   selfPhotoUrl,
   publicUsers,
@@ -140,7 +148,14 @@ export function ChatView({
   onOpenSplitBill,
   onOpenSchedule,
   onTyping,
+  onOpenPhoto,
+  onToggleFavoriteSticker,
+  onRecordStickerUsed,
 }: ChatViewProps) {
+  const favoriteStickerUrls = useMemo(
+    () => new Set(savedStickers.filter((s) => s.isFavorite).map((s) => s.url)),
+    [savedStickers],
+  );
   const [text, setText] = useState('');
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
@@ -148,7 +163,7 @@ export function ChatView({
   const [selectedEffect, setSelectedEffect] = useState<string | null>(null);
   const [showAttach, setShowAttach] = useState(false);
   const [showEmoji, setShowEmoji] = useState(false);
-  const [drawerTab, setDrawerTab] = useState<'stickers' | 'emoji' | 'gif'>('stickers');
+  const [drawerTab, setDrawerTab] = useState<'stickers' | 'recent' | 'saved' | 'emoji' | 'gif'>('stickers');
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [sending, setSending] = useState(false);
@@ -173,6 +188,34 @@ export function ChatView({
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const docInputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const scrubTrackRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<{
+    active: boolean;
+    moved: boolean;
+    startY: number;
+    startScrollTop: number;
+    lastY: number;
+    lastTime: number;
+    velocity: number;
+  }>({
+    active: false,
+    moved: false,
+    startY: 0,
+    startScrollTop: 0,
+    lastY: 0,
+    lastTime: 0,
+    velocity: 0,
+  });
+  const suppressClickRef = useRef(false);
+  const momentumRafRef = useRef<number | null>(null);
+  const [isDraggingMessages, setIsDraggingMessages] = useState(false);
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [canScroll, setCanScroll] = useState(false);
+  const [scrollProgress, setScrollProgress] = useState(1);
+  const [scrubLabel, setScrubLabel] = useState<string>('');
+  const [showScrollControls, setShowScrollControls] = useState(false);
+  const hideControlsTimerRef = useRef<number | null>(null);
 
   const displayName = resolveChatDisplayName(chat, myUid);
   const avatarUrl = resolveChatAvatarUrl(chat, myUid, publicUsers, selfPhotoUrl);
@@ -209,8 +252,40 @@ export function ChatView({
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [chat.id, messages.length]);
 
+  const stopMomentum = useCallback(() => {
+    if (momentumRafRef.current !== null) {
+      cancelAnimationFrame(momentumRafRef.current);
+      momentumRafRef.current = null;
+    }
+  }, []);
+
+  const updateScrollMetrics = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const maxScroll = el.scrollHeight - el.clientHeight;
+    const scrollable = maxScroll > 24;
+    setCanScroll(scrollable);
+    const progress = scrollable ? Math.max(0, Math.min(1, el.scrollTop / maxScroll)) : 1;
+    setScrollProgress(progress);
+    if (scrollable && visibleMessages.length > 0) {
+      const idx = Math.min(
+        visibleMessages.length - 1,
+        Math.max(0, Math.round(progress * (visibleMessages.length - 1))),
+      );
+      setScrubLabel(formatDateDivider(visibleMessages[idx].createdAt));
+    } else {
+      setScrubLabel('');
+    }
+  }, [visibleMessages]);
+
+  useEffect(() => {
+    updateScrollMetrics();
+  }, [chat.id, visibleMessages.length, updateScrollMetrics]);
+
   useEffect(() => {
     return () => {
+      stopMomentum();
+      if (hideControlsTimerRef.current) window.clearTimeout(hideControlsTimerRef.current);
       if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
       if (stopTypingRef.current) {
         const stop = stopTypingRef.current;
@@ -218,7 +293,167 @@ export function ChatView({
         stop();
       }
     };
-  }, [chat.id]);
+  }, [chat.id, stopMomentum]);
+
+  const bumpScrollControls = useCallback(() => {
+    setShowScrollControls(true);
+    if (hideControlsTimerRef.current) window.clearTimeout(hideControlsTimerRef.current);
+    hideControlsTimerRef.current = window.setTimeout(() => {
+      setShowScrollControls(false);
+    }, 1800);
+  }, []);
+
+  const scrollToEdge = useCallback(
+    (edge: 'top' | 'bottom') => {
+      const el = scrollContainerRef.current;
+      if (!el) return;
+      stopMomentum();
+      el.scrollTo({
+        top: edge === 'top' ? 0 : el.scrollHeight,
+        behavior: 'smooth',
+      });
+      bumpScrollControls();
+    },
+    [bumpScrollControls, stopMomentum],
+  );
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, a, input, textarea, select, video, audio, label')) return;
+    const el = scrollContainerRef.current;
+    if (!el || el.scrollHeight <= el.clientHeight + 8) return;
+    stopMomentum();
+    dragStateRef.current = {
+      active: true,
+      moved: false,
+      startY: e.clientY,
+      startScrollTop: el.scrollTop,
+      lastY: e.clientY,
+      lastTime: performance.now(),
+      velocity: 0,
+    };
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = dragStateRef.current;
+    if (!st.active) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const dy = e.clientY - st.startY;
+    if (!st.moved && Math.abs(dy) < 6) return;
+    if (!st.moved) {
+      st.moved = true;
+      setIsDraggingMessages(true);
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if capture unsupported
+      }
+      window.getSelection()?.removeAllRanges();
+    }
+    const now = performance.now();
+    const dt = Math.max(8, now - st.lastTime);
+    const instantVel = (st.lastY - e.clientY) / dt;
+    st.velocity = st.velocity * 0.4 + instantVel * 0.6;
+    st.lastY = e.clientY;
+    st.lastTime = now;
+    el.scrollTop = st.startScrollTop - dy;
+    bumpScrollControls();
+    updateScrollMetrics();
+  };
+
+  const handleCanvasPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = dragStateRef.current;
+    if (!st.active) return;
+    const wasMoved = st.moved;
+    const velocity = st.velocity;
+    st.active = false;
+    st.moved = false;
+    setIsDraggingMessages(false);
+    const el = scrollContainerRef.current;
+    if (el) {
+      try {
+        if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+    }
+    if (wasMoved) {
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 120);
+      // Launch smooth inertial momentum so flicking sends you smoothly toward top/bottom
+      if (el && Math.abs(velocity) > 0.08) {
+        let v = velocity * 16; // px per frame
+        const step = () => {
+          const node = scrollContainerRef.current;
+          if (!node || Math.abs(v) < 0.4) {
+            momentumRafRef.current = null;
+            return;
+          }
+          const prev = node.scrollTop;
+          node.scrollTop = prev + v;
+          updateScrollMetrics();
+          if (Math.abs(node.scrollTop - prev) < 0.5) {
+            momentumRafRef.current = null;
+            return;
+          }
+          v *= 0.93;
+          momentumRafRef.current = requestAnimationFrame(step);
+        };
+        momentumRafRef.current = requestAnimationFrame(step);
+      }
+    }
+  };
+
+  const applyScrubFromClientY = useCallback(
+    (clientY: number) => {
+      const track = scrubTrackRef.current;
+      const el = scrollContainerRef.current;
+      if (!track || !el) return;
+      const rect = track.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+      el.scrollTop = ratio * maxScroll;
+      updateScrollMetrics();
+      bumpScrollControls();
+    },
+    [bumpScrollControls, updateScrollMetrics],
+  );
+
+  const handleScrubPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    stopMomentum();
+    setIsScrubbing(true);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+    applyScrubFromClientY(e.clientY);
+  };
+
+  const handleScrubPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isScrubbing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    applyScrubFromClientY(e.clientY);
+  };
+
+  const handleScrubPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isScrubbing) return;
+    setIsScrubbing(false);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -725,7 +960,24 @@ export function ChatView({
           />
         )}
         <div
-          className="relative z-10 h-full overflow-y-auto vc-scroll px-3 sm:px-6 lg:px-10 py-4"
+          ref={scrollContainerRef}
+          onScroll={() => {
+            updateScrollMetrics();
+            bumpScrollControls();
+          }}
+          onPointerDown={handleCanvasPointerDown}
+          onPointerMove={handleCanvasPointerMove}
+          onPointerUp={handleCanvasPointerUp}
+          onPointerCancel={handleCanvasPointerUp}
+          onClickCapture={(e) => {
+            if (suppressClickRef.current) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+          }}
+          className={`relative z-10 h-full overflow-y-auto vc-scroll px-3 sm:px-6 lg:px-10 py-4 ${
+            isDraggingMessages ? 'cursor-grabbing select-none' : canScroll ? 'cursor-grab' : ''
+          }`}
           onContextMenu={(e) => {
             e.preventDefault();
             setCanvasMenuPos({ x: e.clientX, y: e.clientY });
@@ -791,6 +1043,9 @@ export function ChatView({
                     onDeleteForMe={onDeleteForMe}
                     onDeleteForEveryone={onDeleteForEveryone}
                     onPlayEffect={triggerEffect}
+                    onOpenPhoto={onOpenPhoto}
+                    favoriteStickerUrls={favoriteStickerUrls}
+                    onToggleFavoriteSticker={onToggleFavoriteSticker}
                   />
                 </div>
               );
@@ -799,6 +1054,81 @@ export function ChatView({
           <div ref={bottomRef} />
           </div>
         </div>
+
+        {/* Draggable Top/Bottom Message Scrubber Rail */}
+        {canScroll && (
+          <div
+            ref={scrubTrackRef}
+            onPointerDown={handleScrubPointerDown}
+            onPointerMove={handleScrubPointerMove}
+            onPointerUp={handleScrubPointerUp}
+            onPointerCancel={handleScrubPointerUp}
+            onMouseEnter={() => setShowScrollControls(true)}
+            className={`absolute right-1.5 top-14 bottom-14 z-20 flex w-6 touch-none flex-col items-center justify-center transition-opacity duration-200 ${
+              isScrubbing || isDraggingMessages || showScrollControls
+                ? 'opacity-100'
+                : 'opacity-40 hover:opacity-100'
+            }`}
+            title="Drag to jump to top or bottom"
+          >
+            <div className="h-full w-[3px] rounded-full bg-[#667781]/25 dark:bg-[#8696A0]/30" />
+            <div
+              style={{
+                top: `calc(${(scrollProgress * 100).toFixed(2)}% - 18px)`,
+                backgroundColor: isScrubbing ? 'var(--vc-accent)' : undefined,
+              }}
+              className={`absolute flex h-9 w-5 cursor-grab items-center justify-center rounded-full border shadow-md transition-transform active:cursor-grabbing ${
+                isScrubbing
+                  ? 'scale-110 border-transparent text-white'
+                  : 'border-[#E9EDEF] dark:border-[#374248] bg-white/95 dark:bg-[#202C33]/95 text-[#54656F] dark:text-[#AEBAC1]'
+              }`}
+            >
+              <div className="flex flex-col gap-0.5">
+                <span className="h-0.5 w-2 rounded-full bg-current opacity-80" />
+                <span className="h-0.5 w-2 rounded-full bg-current opacity-80" />
+                <span className="h-0.5 w-2 rounded-full bg-current opacity-80" />
+              </div>
+            </div>
+            {(isScrubbing || isDraggingMessages) && scrubLabel && (
+              <div
+                style={{ top: `calc(${(scrollProgress * 100).toFixed(2)}% - 14px)` }}
+                className="pointer-events-none absolute right-8 whitespace-nowrap rounded-full bg-[#111B21]/90 dark:bg-[#E9EDEF]/95 px-2.5 py-1 text-[11px] font-semibold text-white dark:text-[#111B21] shadow-lg backdrop-blur-xs"
+              >
+                {scrollProgress <= 0.02
+                  ? `Top · ${scrubLabel}`
+                  : scrollProgress >= 0.98
+                    ? `Bottom · ${scrubLabel}`
+                    : scrubLabel}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Quick Jump to Top button */}
+        {canScroll && scrollProgress > 0.08 && (
+          <button
+            type="button"
+            onClick={() => scrollToEdge('top')}
+            className="vc-press absolute right-4 top-3 z-20 flex h-8 w-8 items-center justify-center rounded-full border border-[#E9EDEF] dark:border-[#2A3942] bg-white/95 dark:bg-[#202C33]/95 text-[#54656F] dark:text-[#E9EDEF] shadow-md backdrop-blur-xs hover:bg-[#F0F2F5] dark:hover:bg-[#2A3942]"
+            title="Jump to top"
+            aria-label="Jump to top"
+          >
+            <ChevronUp className="h-4 w-4" />
+          </button>
+        )}
+
+        {/* Quick Jump to Bottom button */}
+        {canScroll && scrollProgress < 0.94 && (
+          <button
+            type="button"
+            onClick={() => scrollToEdge('bottom')}
+            className="vc-press absolute bottom-3 right-4 z-20 flex h-9 w-9 items-center justify-center rounded-full border border-[#E9EDEF] dark:border-[#2A3942] bg-white/95 dark:bg-[#202C33]/95 text-[#54656F] dark:text-[#E9EDEF] shadow-md backdrop-blur-xs hover:bg-[#F0F2F5] dark:hover:bg-[#2A3942]"
+            title="Jump to bottom"
+            aria-label="Jump to bottom"
+          >
+            <ChevronDown className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
       {/* Feedback & Active modes bar */}
@@ -909,6 +1239,8 @@ export function ChatView({
         {showEmoji && (
           <StickerDrawer
             initialTab={drawerTab}
+            savedStickers={savedStickers}
+            onToggleFavoriteSticker={onToggleFavoriteSticker}
             onSelectEmoji={(em) => setText((prev) => prev + em)}
             onSendSticker={async (dataUrl, label) => {
               setErrorMsg(null);
@@ -922,6 +1254,7 @@ export function ChatView({
                   burnAfterRead: burnMode,
                   effect: selectedEffect,
                 });
+                onRecordStickerUsed?.(dataUrl, label);
                 if (selectedEffect) triggerEffect(selectedEffect);
                 setReplyTo(null);
                 setBurnMode(false);

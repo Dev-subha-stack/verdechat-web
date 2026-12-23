@@ -321,7 +321,7 @@ export function ThemeStudioModal({
 
           {/* Category Tabs */}
           <div>
-            <div className="mb-3 flex items-center gap-1.5 overflow-x-auto">
+            <div className="vc-no-scrollbar mb-3 flex items-center gap-1.5 overflow-x-auto">
               {([
                 { id: 'patterns', label: 'Patterns' },
                 { id: 'gradients', label: 'Gradients' },

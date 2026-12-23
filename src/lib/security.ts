@@ -163,3 +163,26 @@ export function saveCustomWallpaper(url: string | null): void {
     // ignore storage quota errors
   }
 }
+
+export function loadChatOrder(uid: string): string[] {
+  if (!uid) return [];
+  try {
+    const raw = localStorage.getItem(`verdechat_chat_order_${uid}`);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveChatOrder(uid: string, orderedChatIds: string[]): void {
+  if (!uid) return;
+  try {
+    const clean = Array.from(new Set(orderedChatIds.filter((id) => typeof id === 'string' && id)));
+    if (clean.length === 0) localStorage.removeItem(`verdechat_chat_order_${uid}`);
+    else localStorage.setItem(`verdechat_chat_order_${uid}`, JSON.stringify(clean));
+  } catch {
+    // ignore storage errors
+  }
+}
+

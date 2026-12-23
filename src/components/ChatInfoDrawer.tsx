@@ -5,10 +5,14 @@ import {
   BellOff,
   Camera,
   Clock,
+  FileText,
+  Image as ImageIcon,
+  Link2,
   Lock,
   LockOpen,
   LogOut,
   Pin,
+  Play,
   Shield,
   Star,
   Trash2,
@@ -16,10 +20,12 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import { compressImageToDataUrl } from '../lib/media';
+import { compressImageToDataUrl, formatDuration, formatTimeShort } from '../lib/media';
 import type { ChatMessage, ChatThread, UserPublic } from '../types';
 import { isSelfChat, isUserOnlineVisible, resolveChatAvatarUrl, resolveChatDisplayName } from '../types';
 import { Avatar } from './Avatar';
+import { extractAllUrls, extractDomain } from './LinkPreview';
+import type { PhotoViewerItem } from './PhotoViewerModal';
 
 interface ChatInfoDrawerProps {
   chat: ChatThread;
@@ -51,6 +57,7 @@ interface ChatInfoDrawerProps {
   onSetDisappearing: (seconds: number) => Promise<void>;
   onExitGroup: () => Promise<void>;
   onDeleteGroup: () => Promise<void>;
+  onOpenPhoto?: (item: PhotoViewerItem) => void;
 }
 
 const DISAPPEARING_OPTIONS = [
@@ -80,11 +87,13 @@ export function ChatInfoDrawer({
   onSetDisappearing,
   onExitGroup,
   onDeleteGroup,
+  onOpenPhoto,
 }: ChatInfoDrawerProps) {
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(chat.title);
   const [description, setDescription] = useState(chat.description || '');
   const [addingMembers, setAddingMembers] = useState(false);
+  const [sharedTab, setSharedTab] = useState<'media' | 'links' | 'docs'>('media');
   const groupPhotoRef = useRef<HTMLInputElement | null>(null);
 
   const displayName = resolveChatDisplayName(chat, myUid);
@@ -98,6 +107,19 @@ export function ChatInfoDrawer({
   const peerUid = chat.chatType === 'DIRECT' ? chat.memberUids.find((u) => u !== myUid) : undefined;
   const peer = peerUid ? publicUsers.find((u) => u.userId === peerUid) : undefined;
   const nonMembers = publicUsers.filter((u) => !chat.memberUids.includes(u.userId));
+
+  const visibleMsgs = messages.filter(
+    (m) => !m.deletedForEveryone && !(m.deletedForUids || []).includes(myUid),
+  );
+  const mediaItems = visibleMsgs.filter(
+    (m) =>
+      (m.messageType === 'IMAGE' || m.messageType === 'GIF' || m.messageType === 'VIDEO') &&
+      Boolean(m.mediaData),
+  );
+  const linkItems = visibleMsgs.flatMap((m) =>
+    extractAllUrls(m.text || '').map((url) => ({ msg: m, url })),
+  );
+  const docItems = visibleMsgs.filter((m) => m.messageType === 'DOCUMENT');
 
   const saveEdit = async () => {
     if (!title.trim()) return;
@@ -344,6 +366,163 @@ export function ChatInfoDrawer({
             ))}
           </div>
         )}
+
+        {/* Media, Links & Docs */}
+        <div className="border-b border-[#E9EDEF] dark:border-[#222D34] px-5 py-4">
+          <div className="mb-3 grid grid-cols-3 gap-1 rounded-lg bg-[#F0F2F5] dark:bg-[#202C33] p-1">
+            {([
+              { id: 'media', label: `Media (${mediaItems.length})`, icon: ImageIcon },
+              { id: 'links', label: `Links (${linkItems.length})`, icon: Link2 },
+              { id: 'docs', label: `Docs (${docItems.length})`, icon: FileText },
+            ] as const).map((t) => {
+              const Icon = t.icon;
+              const active = sharedTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setSharedTab(t.id)}
+                  className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-[11px] font-semibold transition-colors ${
+                    active
+                      ? 'bg-white dark:bg-[#111B21] text-[#111B21] dark:text-[#E9EDEF] shadow-xs'
+                      : 'text-[#667781] dark:text-[#8696A0]'
+                  }`}
+                >
+                  <Icon className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{t.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {sharedTab === 'media' && (
+            mediaItems.length === 0 ? (
+              <p className="py-4 text-center text-[11px] text-[#667781] dark:text-[#8696A0]">
+                No photos, GIFs, or videos shared yet.
+              </p>
+            ) : (
+              <div className="grid grid-cols-3 gap-1.5">
+                {mediaItems.slice().reverse().slice(0, 18).map((m) =>
+                  m.messageType === 'VIDEO' ? (
+                    <div
+                      key={m.id}
+                      className="relative flex aspect-square items-center justify-center overflow-hidden rounded-lg bg-[#1F2C33] text-white"
+                    >
+                      <Play className="h-5 w-5" />
+                      <span className="absolute bottom-1 left-1 rounded bg-black/60 px-1 py-0.5 font-mono-tabular text-[9px]">
+                        {formatDuration(m.mediaDurationSec || 0)}
+                      </span>
+                    </div>
+                  ) : (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() =>
+                        onOpenPhoto?.({
+                          url: m.mediaData!,
+                          caption: m.text || undefined,
+                          senderName: m.senderId === myUid ? 'You' : m.senderName,
+                          timestamp: formatTimeShort(m.createdAt),
+                          isGif: m.messageType === 'GIF',
+                        })
+                      }
+                      className="group relative aspect-square overflow-hidden rounded-lg bg-[#F0F2F5] dark:bg-[#202C33]"
+                    >
+                      <img
+                        src={m.mediaData!}
+                        alt={m.text || 'Shared media'}
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover transition-transform group-hover:scale-105"
+                      />
+                      {m.messageType === 'GIF' && (
+                        <span className="absolute bottom-1 left-1 rounded bg-black/65 px-1 py-0.5 text-[8.5px] font-bold text-white">
+                          GIF
+                        </span>
+                      )}
+                    </button>
+                  ),
+                )}
+              </div>
+            )
+          )}
+
+          {sharedTab === 'links' && (
+            linkItems.length === 0 ? (
+              <p className="py-4 text-center text-[11px] text-[#667781] dark:text-[#8696A0]">
+                No links shared yet.
+              </p>
+            ) : (
+              <div className="max-h-56 space-y-2 overflow-y-auto vc-scroll">
+                {linkItems.slice().reverse().map(({ msg, url }, i) => {
+                  const domain = extractDomain(url);
+                  return (
+                    <a
+                      key={`${msg.id}_${i}`}
+                      href={url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center gap-2.5 rounded-lg bg-[#F7F8FA] dark:bg-[#202C33] px-2.5 py-2 hover:bg-[#ECEFF1] dark:hover:bg-[#2A3942]"
+                    >
+                      <div
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+                        style={{ backgroundColor: 'var(--vc-chip-bg)', color: 'var(--vc-chip-text)' }}
+                      >
+                        <Link2 className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-semibold">{domain}</p>
+                        <p
+                          className="truncate text-[11px]"
+                          style={{ color: 'var(--vc-link-blue, #34B7F1)' }}
+                        >
+                          {url}
+                        </p>
+                        <p className="text-[10px] text-[#667781] dark:text-[#8696A0]">
+                          {msg.senderId === myUid ? 'You' : msg.senderName} · {formatTimeShort(msg.createdAt)}
+                        </p>
+                      </div>
+                    </a>
+                  );
+                })}
+              </div>
+            )
+          )}
+
+          {sharedTab === 'docs' && (
+            docItems.length === 0 ? (
+              <p className="py-4 text-center text-[11px] text-[#667781] dark:text-[#8696A0]">
+                No documents shared yet.
+              </p>
+            ) : (
+              <div className="max-h-56 space-y-2 overflow-y-auto vc-scroll">
+                {docItems.slice().reverse().map((m) => (
+                  <div
+                    key={m.id}
+                    className="flex items-center gap-2.5 rounded-lg bg-[#F7F8FA] dark:bg-[#202C33] px-2.5 py-2"
+                  >
+                    <FileText className="h-5 w-5 shrink-0 text-indigo-500" />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-medium">{m.text || 'Document'}</p>
+                      <p className="text-[10px] text-[#667781] dark:text-[#8696A0]">
+                        {m.senderId === myUid ? 'You' : m.senderName} · {formatTimeShort(m.createdAt)}
+                      </p>
+                    </div>
+                    {m.mediaData && (
+                      <a
+                        href={m.mediaData}
+                        download={m.text || 'document'}
+                        className="shrink-0 text-[11px] font-semibold hover:underline"
+                        style={{ color: 'var(--vc-accent)' }}
+                      >
+                        Save
+                      </a>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )
+          )}
+        </div>
 
         {/* Starred messages */}
         <div className="border-b border-[#E9EDEF] dark:border-[#222D34] px-5 py-4">

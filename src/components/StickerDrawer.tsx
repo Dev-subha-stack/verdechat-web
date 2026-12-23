@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
-import { ImagePlus, Loader2, Search, Smile, Sparkles, Sticker, X } from 'lucide-react';
+import { Clock, ImagePlus, Loader2, Search, Smile, Sparkles, Star, Sticker, X } from 'lucide-react';
 import { compressImageToDataUrl } from '../lib/media';
+import type { SavedSticker } from '../types';
 
 const KLIPY_API_KEY = (import.meta.env.VITE_KLIPY_API_KEY || '').trim();
 
@@ -51,7 +52,7 @@ function extractKlipyItems(payload: unknown): RemoteMediaItem[] {
   return out.slice(0, 24);
 }
 
-type DrawerTab = 'stickers' | 'emoji' | 'gif';
+type DrawerTab = 'stickers' | 'recent' | 'saved' | 'emoji' | 'gif';
 
 const CATEGORIES = [
   'Trending',
@@ -165,6 +166,8 @@ function buildGifCardDataUrl(card: (typeof GIF_CARDS)[number]): string {
 
 interface StickerDrawerProps {
   initialTab?: DrawerTab;
+  savedStickers?: SavedSticker[];
+  onToggleFavoriteSticker?: (url: string, title: string, makeFavorite: boolean) => void;
   onSelectEmoji: (emoji: string) => void;
   onSendSticker: (dataUrl: string, label: string) => Promise<void>;
   onSendGif: (dataUrl: string, label: string) => Promise<void>;
@@ -173,6 +176,8 @@ interface StickerDrawerProps {
 
 export function StickerDrawer({
   initialTab = 'stickers',
+  savedStickers = [],
+  onToggleFavoriteSticker,
   onSelectEmoji,
   onSendSticker,
   onSendGif,
@@ -186,6 +191,15 @@ export function StickerDrawer({
   const [klipyItems, setKlipyItems] = useState<RemoteMediaItem[]>([]);
   const [klipyLoading, setKlipyLoading] = useState(false);
 
+  const favoriteUrls = useMemo(
+    () => new Set(savedStickers.filter((s) => s.isFavorite).map((s) => s.url)),
+    [savedStickers],
+  );
+  const favoriteStickers = useMemo(
+    () => savedStickers.filter((s) => s.isFavorite),
+    [savedStickers],
+  );
+
   useEffect(() => {
     setTab(initialTab);
     setSearch('');
@@ -195,7 +209,7 @@ export function StickerDrawer({
   const query = search.trim().toLowerCase();
 
   useEffect(() => {
-    if (!KLIPY_API_KEY || tab === 'emoji') {
+    if (!KLIPY_API_KEY || (tab !== 'stickers' && tab !== 'gif')) {
       setKlipyItems([]);
       return;
     }
@@ -278,10 +292,16 @@ export function StickerDrawer({
       />
 
       {/* Top Tabs */}
-      <div className="flex shrink-0 items-center justify-between border-b border-[#E9EDEF] dark:border-[#2A3942] px-2.5 py-2">
-        <div className="flex items-center gap-1">
+      <div className="flex shrink-0 items-center justify-between gap-1 border-b border-[#E9EDEF] dark:border-[#2A3942] px-2 py-2">
+        <div className="vc-no-scrollbar flex min-w-0 items-center gap-0.5 overflow-x-auto">
           {([
             { key: 'stickers', label: 'Stickers', icon: Sticker },
+            { key: 'recent', label: 'Recent', icon: Clock },
+            {
+              key: 'saved',
+              label: favoriteStickers.length > 0 ? `Saved ${favoriteStickers.length}` : 'Saved',
+              icon: Star,
+            },
             { key: 'emoji', label: 'Emoji', icon: Smile },
             { key: 'gif', label: 'GIF', icon: Sparkles },
           ] as const).map((item) => {
@@ -295,7 +315,7 @@ export function StickerDrawer({
                   setTab(item.key);
                   setSearch('');
                 }}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                   active
                     ? 'bg-[var(--vc-chip-bg)] text-[var(--vc-chip-text)]'
                     : 'text-[#667781] dark:text-[#8696A0] hover:bg-black/5 dark:hover:bg-white/5'
@@ -310,7 +330,7 @@ export function StickerDrawer({
         <button
           type="button"
           onClick={onClose}
-          className="rounded-full p-1 text-[#667781] hover:bg-black/5 dark:hover:bg-white/5"
+          className="shrink-0 rounded-full p-1 text-[#667781] hover:bg-black/5 dark:hover:bg-white/5"
           aria-label="Close drawer"
         >
           <X className="h-4 w-4" />
@@ -318,7 +338,7 @@ export function StickerDrawer({
       </div>
 
       {/* Search & Categories for Stickers/GIF */}
-      {tab !== 'emoji' && (
+      {(tab === 'stickers' || tab === 'gif') && (
         <div className="shrink-0 space-y-2 border-b border-[#E9EDEF]/70 dark:border-[#2A3942]/70 px-3 py-2">
           <div className="flex items-center gap-2">
             <div className="relative flex-1">
@@ -344,7 +364,7 @@ export function StickerDrawer({
             )}
           </div>
           {!query && (
-            <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+            <div className="vc-no-scrollbar flex items-center gap-1 overflow-x-auto pb-0.5">
               {CATEGORIES.map((cat) => {
                 const active = category === cat;
                 return (
@@ -378,25 +398,50 @@ export function StickerDrawer({
             </div>
           ) : klipyItems.length > 0 ? (
             <div className="grid grid-cols-4 gap-2">
-              {klipyItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    void onSendSticker(item.url, item.title);
-                    onClose();
-                  }}
-                  className="group flex aspect-square items-center justify-center rounded-xl p-1 transition-transform hover:scale-105 hover:bg-[#F0F2F5] dark:hover:bg-[#111B21] active:scale-95"
-                  title={item.title}
-                >
-                  <img
-                    src={item.url}
-                    alt={item.title}
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full object-contain"
-                  />
-                </button>
-              ))}
+              {klipyItems.map((item) => {
+                const isFav = favoriteUrls.has(item.url);
+                return (
+                  <div
+                    key={item.id}
+                    className="group relative flex aspect-square items-center justify-center rounded-xl p-1 transition-transform hover:scale-105 hover:bg-[#F0F2F5] dark:hover:bg-[#111B21]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void onSendSticker(item.url, item.title);
+                        onClose();
+                      }}
+                      className="flex h-full w-full items-center justify-center active:scale-95"
+                      title={item.title}
+                    >
+                      <img
+                        src={item.url}
+                        alt={item.title}
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-contain"
+                      />
+                    </button>
+                    {onToggleFavoriteSticker && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleFavoriteSticker(item.url, item.title, !isFav);
+                        }}
+                        className={`absolute right-0.5 top-0.5 rounded-full bg-black/55 p-1 text-white transition-opacity ${
+                          isFav ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                        }`}
+                        title={isFav ? 'Remove from saved' : 'Save sticker'}
+                        aria-label={isFav ? 'Remove from saved' : 'Save sticker'}
+                      >
+                        <Star
+                          className={`h-3 w-3 ${isFav ? 'fill-amber-400 text-amber-400' : 'text-white'}`}
+                        />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           ) : filteredStickers.length === 0 ? (
             <p className="py-12 text-center text-xs text-[#667781]">No matching stickers.</p>
@@ -404,25 +449,124 @@ export function StickerDrawer({
             <div className="grid grid-cols-4 gap-2">
               {filteredStickers.map((spec, idx) => {
                 const dataUrl = buildStickerDataUrl(spec);
+                const isFav = favoriteUrls.has(dataUrl);
                 return (
-                  <button
+                  <div
                     key={spec.id}
-                    type="button"
-                    onClick={() => {
-                      void onSendSticker(dataUrl, spec.label);
-                      onClose();
-                    }}
                     style={{ animationDelay: `${Math.min(idx, 12) * 22}ms` }}
-                    className="vc-emoji-stagger vc-press group flex aspect-square items-center justify-center rounded-xl p-1 hover:bg-[#F0F2F5] dark:hover:bg-[#111B21]"
-                    title={spec.label}
+                    className="vc-emoji-stagger group relative flex aspect-square items-center justify-center rounded-xl p-1 hover:bg-[#F0F2F5] dark:hover:bg-[#111B21]"
                   >
-                    <img src={dataUrl} alt={spec.label} className="h-full w-full object-contain" />
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void onSendSticker(dataUrl, spec.label);
+                        onClose();
+                      }}
+                      className="vc-press flex h-full w-full items-center justify-center"
+                      title={spec.label}
+                    >
+                      <img src={dataUrl} alt={spec.label} className="h-full w-full object-contain" />
+                    </button>
+                    {onToggleFavoriteSticker && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleFavoriteSticker(dataUrl, spec.label, !isFav);
+                        }}
+                        className={`absolute right-0.5 top-0.5 rounded-full bg-black/55 p-1 text-white transition-opacity ${
+                          isFav ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                        }`}
+                        title={isFav ? 'Remove from saved' : 'Save sticker'}
+                        aria-label={isFav ? 'Remove from saved' : 'Save sticker'}
+                      >
+                        <Star
+                          className={`h-3 w-3 ${isFav ? 'fill-amber-400 text-amber-400' : 'text-white'}`}
+                        />
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>
           )
         )}
+
+        {(tab === 'recent' || tab === 'saved') && (() => {
+          const items = tab === 'recent' ? savedStickers : favoriteStickers;
+          if (items.length === 0) {
+            return (
+              <div className="flex flex-col items-center justify-center py-12 text-center px-4">
+                {tab === 'recent' ? (
+                  <Clock className="h-7 w-7 text-[#8696A0]/60 mb-2" />
+                ) : (
+                  <Star className="h-7 w-7 text-[#8696A0]/60 mb-2" />
+                )}
+                <p className="text-xs font-semibold text-[#111B21] dark:text-[#E9EDEF]">
+                  {tab === 'recent' ? 'No recent stickers yet' : 'No favorite stickers yet'}
+                </p>
+                <p className="mt-1 text-[11px] text-[#667781] dark:text-[#8696A0]">
+                  {tab === 'recent'
+                    ? 'Stickers you send on web or Android automatically sync here.'
+                    : 'Click the star on any sticker to keep it synced across your devices.'}
+                </p>
+              </div>
+            );
+          }
+          return (
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-4 gap-2">
+                {items.map((sticker) => {
+                  const isFav = favoriteUrls.has(sticker.url) || sticker.isFavorite;
+                  return (
+                    <div
+                      key={sticker.id}
+                      className="group relative flex aspect-square items-center justify-center rounded-xl p-1 hover:bg-[#F0F2F5] dark:hover:bg-[#111B21]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void onSendSticker(sticker.url, sticker.title || 'Sticker');
+                          onClose();
+                        }}
+                        className="vc-press flex h-full w-full items-center justify-center"
+                        title={sticker.title || 'Saved sticker'}
+                      >
+                        <img
+                          src={sticker.url}
+                          alt={sticker.title || 'Saved sticker'}
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-contain"
+                        />
+                      </button>
+                      {onToggleFavoriteSticker && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleFavoriteSticker(sticker.url, sticker.title || 'Sticker', !isFav);
+                          }}
+                          className={`absolute right-0.5 top-0.5 rounded-full bg-black/55 p-1 text-white transition-opacity ${
+                            isFav ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                          }`}
+                          title={isFav ? 'Remove from favorites' : 'Save to favorites'}
+                          aria-label={isFav ? 'Remove from favorites' : 'Save to favorites'}
+                        >
+                          <Star
+                            className={`h-3 w-3 ${isFav ? 'fill-amber-400 text-amber-400' : 'text-white'}`}
+                          />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              <p className="text-center text-[10.5px] text-[#667781] dark:text-[#8696A0]">
+                Synced across Android &amp; web · Click star to favorite/unfavorite
+              </p>
+            </div>
+          );
+        })()}
 
         {tab === 'emoji' && (
           <div className="space-y-3">

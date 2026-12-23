@@ -147,6 +147,12 @@ export interface ChatMessage {
   messageType: MessageType;
   text: string;
   mediaData?: string | null;
+  mediaChunkCount?: number;
+  mediaSizeBytes?: number;
+  mediaMimeType?: string | null;
+  mediaFileName?: string | null;
+  mediaDownloadedBy?: string[];
+  mediaPurged?: boolean;
   mediaDurationSec?: number | null;
   waveform?: number[] | null;
   replyToMessageId?: string | null;

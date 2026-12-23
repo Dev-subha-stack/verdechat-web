@@ -3,18 +3,138 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>VerdeChat</title>
-    <meta name="description" content="Real-time messaging web app synced with VerdeChat's Firestore database — chats, groups, status updates, channels, communities, and calls." />
-    <meta property="og:title" content="VerdeChat" />
-    <meta property="og:description" content="Real-time messaging web app synced with VerdeChat's Firestore database — chats, groups, status updates, channels, communities, and calls." />
+    <title>VerdeChat – Fast Messaging, Status Stories &amp; Calls</title>
+    <meta
+      name="description"
+      content="Chat in real time with VerdeChat on web and Android. Send large media, share 24-hour status stories, join channels, and make calls."
+    />
+    <meta
+      name="keywords"
+      content="VerdeChat, messaging app, web chat, Android chat app, real-time messaging, status stories, group chat, channels, voice calls, video calls, media sharing"
+    />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+    <meta name="author" content="VerdeChat" />
+    <meta name="application-name" content="VerdeChat" />
+    <meta name="theme-color" content="#008069" />
+
+    <!-- Canonical & Icons -->
+    <link rel="canonical" href="https://ais-pre-xulltlgdnknjg3w5ousoc3-363419039401.asia-southeast1.run.app/" />
+    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+    <link rel="apple-touch-icon" href="/logo.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+
+    <!-- OpenGraph Social Cards -->
     <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="VerdeChat" />
+    <meta property="og:title" content="VerdeChat – Fast Messaging, Status Stories &amp; Calls" />
+    <meta
+      property="og:description"
+      content="Chat in real time with VerdeChat on web and Android. Send large media, share 24-hour status stories, join channels, and make calls."
+    />
+    <meta
+      property="og:url"
+      content="https://ais-pre-xulltlgdnknjg3w5ousoc3-363419039401.asia-southeast1.run.app/"
+    />
+    <meta property="og:image" content="/og-preview.jpg" />
+    <meta property="og:image:alt" content="VerdeChat messaging synced across desktop web and Android" />
+    <meta property="og:locale" content="en_US" />
+
+    <!-- Twitter / X Cards -->
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="VerdeChat – Fast Messaging, Status Stories &amp; Calls" />
+    <meta
+      name="twitter:description"
+      content="Chat in real time with VerdeChat on web and Android. Send large media, share 24-hour status stories, join channels, and make calls."
+    />
+    <meta name="twitter:image" content="/og-preview.jpg" />
+
+    <!-- Dynamic canonical & og:url sync when hosted on a custom domain -->
+    <script>
+      (function () {
+        try {
+          var origin = window.location.origin;
+          var url = origin + window.location.pathname;
+          var canon = document.querySelector('link[rel="canonical"]');
+          if (canon && !/localhost|127\.0\.0\.1/.test(origin)) canon.setAttribute('href', url);
+          var ogUrl = document.querySelector('meta[property="og:url"]');
+          if (ogUrl && !/localhost|127\.0\.0\.1/.test(origin)) ogUrl.setAttribute('content', url);
+          var absImg = origin + '/og-preview.jpg';
+          var ogImg = document.querySelector('meta[property="og:image"]');
+          var twImg = document.querySelector('meta[name="twitter:image"]');
+          if (ogImg) ogImg.setAttribute('content', absImg);
+          if (twImg) twImg.setAttribute('content', absImg);
+        } catch (e) {}
+      })();
+    </script>
+
+    <!-- Schema.org Structured Data (JSON-LD) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "name": "VerdeChat",
+            "url": "https://ais-pre-xulltlgdnknjg3w5ousoc3-363419039401.asia-southeast1.run.app/",
+            "description": "Real-time messaging across desktop web and Android with status stories, channels, communities, and calls."
+          },
+          {
+            "@type": "WebApplication",
+            "name": "VerdeChat Web",
+            "applicationCategory": "CommunicationApplication",
+            "operatingSystem": "All",
+            "browserRequirements": "Requires JavaScript",
+            "url": "https://ais-pre-xulltlgdnknjg3w5ousoc3-363419039401.asia-southeast1.run.app/",
+            "downloadUrl": "https://indexhub.base44.app/app/6b2a5bc73db2729e24560c91",
+            "image": "https://ais-pre-xulltlgdnknjg3w5ousoc3-363419039401.asia-southeast1.run.app/og-preview.jpg",
+            "description": "Chat in real time with VerdeChat on web and Android. Send large media, share 24-hour status stories, join channels, and make calls.",
+            "featureList": [
+              "Direct and group messaging synced with Android",
+              "24-hour segmented status stories with replies",
+              "Large chunked media sharing with native lightbox viewer",
+              "Cloud-synced stickers and GIFs",
+              "Broadcast channels, communities, polls, and voice notes",
+              "Voice and video calls"
+            ],
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            }
+          },
+          {
+            "@type": "MobileApplication",
+            "name": "VerdeChat for Android",
+            "operatingSystem": "Android",
+            "applicationCategory": "CommunicationApplication",
+            "downloadUrl": "https://indexhub.base44.app/app/6b2a5bc73db2729e24560c91",
+            "installUrl": "https://indexhub.base44.app/app/6b2a5bc73db2729e24560c91",
+            "description": "Download the VerdeChat Android app to stay synced with your web conversations, status stories, channels, and calls.",
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            }
+          }
+        ]
+      }
+    </script>
+
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
   </head>
   <body class="bg-white dark:bg-[#0B141A] text-[#111B21] dark:text-[#E9EDEF] antialiased selection:bg-[#00A884]/25">
     <div id="root"></div>
+    <noscript>
+      <main style="font-family: system-ui, sans-serif; max-width: 640px; margin: 4rem auto; padding: 1.5rem;">
+        <h1>VerdeChat – Fast Messaging, Status Stories &amp; Calls</h1>
+        <p>Chat in real time across desktop web and Android. Share large photos and videos, post 24-hour status stories, follow channels, and make calls.</p>
+        <p>
+          <a href="https://indexhub.base44.app/app/6b2a5bc73db2729e24560c91" rel="noopener noreferrer">Download VerdeChat for Android</a>
+        </p>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

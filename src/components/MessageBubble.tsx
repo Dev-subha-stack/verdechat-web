@@ -1,14 +1,17 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   CheckCheck,
   ChevronDown,
   Copy,
+  Download,
   FileText,
   Flame,
   Forward,
   Info,
+  Loader2,
   MapPin,
+  Maximize2,
   Pause,
   Pencil,
   Pin,
@@ -21,7 +24,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { downloadChunkedMediaAndPurgeIfDelivered } from '../lib/firestore';
 import { formatDuration, formatTimeShort } from '../lib/media';
+import { formatByteSize, getCachedObjectUrl, getLocalMedia } from '../lib/mediaCache';
 import type { ChatMessage, ChatThread } from '../types';
 import { parsePollVoteIndices, QUICK_REACTIONS } from '../types';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
@@ -81,6 +86,53 @@ export function MessageBubble({
   const [playing, setPlaying] = useState(false);
   const [copied, setCopied] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const isChunked = (message.mediaChunkCount || 0) > 0;
+  const isMediaMsg =
+    message.messageType === 'IMAGE' ||
+    message.messageType === 'GIF' ||
+    message.messageType === 'VIDEO' ||
+    message.messageType === 'AUDIO' ||
+    message.messageType === 'DOCUMENT';
+  const [resolvedUrl, setResolvedUrl] = useState<string | null>(() => {
+    if (message.mediaData) return message.mediaData;
+    return getCachedObjectUrl(message.id);
+  });
+  const [downloadingMedia, setDownloadingMedia] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState(0);
+  const [mediaDownloadError, setMediaDownloadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (message.mediaData) {
+      setResolvedUrl(message.mediaData);
+      return;
+    }
+    if (!isMediaMsg) return;
+    let cancelled = false;
+    void getLocalMedia(message.id).then((found) => {
+      if (!cancelled && found) setResolvedUrl(found.url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [message.id, message.mediaData, isMediaMsg]);
+
+  const handleDownloadChunked = async () => {
+    if (downloadingMedia) return;
+    setDownloadingMedia(true);
+    setDownloadProgress(0.06);
+    setMediaDownloadError(null);
+    try {
+      const url = await downloadChunkedMediaAndPurgeIfDelivered(message, (frac) => {
+        setDownloadProgress(frac);
+      });
+      if (url) setResolvedUrl(url);
+      else setMediaDownloadError('Media unavailable or already removed from cloud.');
+    } catch {
+      setMediaDownloadError('Download failed.');
+    } finally {
+      setDownloadingMedia(false);
+    }
+  };
 
   const revealSecret = () => {
     setRevealed(true);
@@ -455,22 +507,26 @@ export function MessageBubble({
               )}
 
               {(message.messageType === 'IMAGE' || message.messageType === 'GIF') &&
-                message.mediaData && (
+                (resolvedUrl ? (
                   <button
                     type="button"
                     onClick={() =>
                       onOpenPhoto?.({
-                        url: message.mediaData!,
+                        id: message.id,
+                        url: resolvedUrl,
+                        kind: message.messageType === 'GIF' ? 'GIF' : 'IMAGE',
                         caption: message.text || undefined,
                         senderName: isMe ? 'You' : message.senderName,
                         timestamp: formatTimeShort(message.createdAt),
+                        fileName: message.mediaFileName || undefined,
+                        sizeBytes: message.mediaSizeBytes || undefined,
                         isGif: message.messageType === 'GIF',
                       })
                     }
                     className="relative mb-1.5 block w-full overflow-hidden rounded-md cursor-zoom-in"
                   >
                     <img
-                      src={message.mediaData}
+                      src={resolvedUrl}
                       alt={message.text || (message.messageType === 'GIF' ? 'GIF' : 'Shared photo')}
                       referrerPolicy="no-referrer"
                       className="max-h-72 w-full object-cover"
@@ -481,7 +537,47 @@ export function MessageBubble({
                       </span>
                     )}
                   </button>
-                )}
+                ) : (
+                  <div className="mb-1.5 flex min-w-[220px] flex-col items-center justify-center gap-2 rounded-md bg-black/10 dark:bg-black/30 px-4 py-6 text-center">
+                    {isChunked && !message.mediaPurged ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadChunked()}
+                          disabled={downloadingMedia}
+                          className="flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-70"
+                          style={{ backgroundColor: 'var(--vc-accent)' }}
+                        >
+                          {downloadingMedia ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {downloadingMedia
+                              ? `Downloading ${Math.round(downloadProgress * 100)}%`
+                              : `Download photo${message.mediaSizeBytes ? ` · ${formatByteSize(message.mediaSizeBytes)}` : ''}`}
+                          </span>
+                        </button>
+                        {downloadingMedia && (
+                          <div className="h-1 w-36 overflow-hidden rounded-full bg-black/15 dark:bg-white/15">
+                            <div
+                              className="h-full transition-all duration-150"
+                              style={{
+                                width: `${Math.round(downloadProgress * 100)}%`,
+                                backgroundColor: 'var(--vc-accent)',
+                              }}
+                            />
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <p className="text-xs text-[#667781] dark:text-[#8696A0]">
+                        {mediaDownloadError || 'Photo not saved on this browser'}
+                      </p>
+                    )}
+                  </div>
+                ))}
 
               {message.messageType === 'STICKER' && !isFramelessSticker && message.mediaData && (
                 <div className="mb-1 flex justify-center">
@@ -494,33 +590,116 @@ export function MessageBubble({
                 </div>
               )}
 
-              {message.messageType === 'VIDEO' && message.mediaData && (
-                <video
-                  controls
-                  src={message.mediaData}
-                  className="mb-1.5 max-h-72 w-full rounded-md bg-black"
-                />
-              )}
+              {message.messageType === 'VIDEO' &&
+                (resolvedUrl ? (
+                  <div className="group/vid relative mb-1.5 overflow-hidden rounded-md bg-black">
+                    <video
+                      controls
+                      src={resolvedUrl}
+                      className="max-h-72 w-full rounded-md bg-black"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenPhoto?.({
+                          id: message.id,
+                          url: resolvedUrl,
+                          kind: 'VIDEO',
+                          caption: message.text || undefined,
+                          senderName: isMe ? 'You' : message.senderName,
+                          timestamp: formatTimeShort(message.createdAt),
+                          fileName: message.mediaFileName || undefined,
+                          sizeBytes: message.mediaSizeBytes || undefined,
+                        })
+                      }
+                      className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white opacity-0 backdrop-blur-xs transition-opacity group-hover/vid:opacity-100 hover:bg-black/80"
+                      title="Open in media viewer"
+                      aria-label="Open video in media viewer"
+                    >
+                      <Maximize2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="mb-1.5 flex min-w-[230px] flex-col items-center justify-center gap-2 rounded-md bg-black/10 dark:bg-black/30 px-4 py-6 text-center">
+                    {isChunked && !message.mediaPurged ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadChunked()}
+                          disabled={downloadingMedia}
+                          className="flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-70"
+                          style={{ backgroundColor: 'var(--vc-accent)' }}
+                        >
+                          {downloadingMedia ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {downloadingMedia
+                              ? `Downloading ${Math.round(downloadProgress * 100)}%`
+                              : `Download video${message.mediaSizeBytes ? ` · ${formatByteSize(message.mediaSizeBytes)}` : ''}`}
+                          </span>
+                        </button>
+                        {downloadingMedia && (
+                          <div className="h-1 w-36 overflow-hidden rounded-full bg-black/15 dark:bg-white/15">
+                            <div
+                              className="h-full transition-all duration-150"
+                              style={{
+                                width: `${Math.round(downloadProgress * 100)}%`,
+                                backgroundColor: 'var(--vc-accent)',
+                              }}
+                            />
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <p className="text-xs text-[#667781] dark:text-[#8696A0]">
+                        {mediaDownloadError || 'Video not saved on this browser'}
+                      </p>
+                    )}
+                  </div>
+                ))}
 
               {message.messageType === 'AUDIO' && (
                 <div className="flex min-w-[220px] items-center gap-2.5 py-1">
-                  {message.mediaData && (
+                  {resolvedUrl && (
                     <audio
                       ref={audioRef}
-                      src={message.mediaData}
+                      src={resolvedUrl}
                       onEnded={() => setPlaying(false)}
                       className="hidden"
                     />
                   )}
                   <button
                     type="button"
-                    onClick={toggleAudio}
-                    disabled={!message.mediaData}
+                    onClick={() => {
+                      if (!resolvedUrl && isChunked && !message.mediaPurged) {
+                        void handleDownloadChunked();
+                        return;
+                      }
+                      toggleAudio();
+                    }}
+                    disabled={!resolvedUrl && (!isChunked || Boolean(message.mediaPurged))}
                     className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-40"
                     style={{ backgroundColor: 'var(--vc-accent)' }}
-                    aria-label={playing ? 'Pause voice note' : 'Play voice note'}
+                    aria-label={
+                      !resolvedUrl && isChunked && !message.mediaPurged
+                        ? 'Download audio'
+                        : playing
+                          ? 'Pause voice note'
+                          : 'Play voice note'
+                    }
                   >
-                    {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 ml-0.5" />}
+                    {downloadingMedia ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : !resolvedUrl && isChunked && !message.mediaPurged ? (
+                      <Download className="h-4 w-4" />
+                    ) : playing ? (
+                      <Pause className="h-4 w-4" />
+                    ) : (
+                      <Play className="h-4 w-4 ml-0.5" />
+                    )}
                   </button>
                   <div className="flex flex-1 flex-col gap-1">
                     <div className="flex h-6 items-center gap-[2px]">
@@ -538,7 +717,9 @@ export function MessageBubble({
                         ))}
                     </div>
                     <span className="font-mono-tabular text-[11px] text-[#667781] dark:text-[#8696A0]">
-                      {formatDuration(message.mediaDurationSec || 0)}
+                      {downloadingMedia
+                        ? `${Math.round(downloadProgress * 100)}%`
+                        : formatDuration(message.mediaDurationSec || 0)}
                     </span>
                   </div>
                 </div>
@@ -617,20 +798,46 @@ export function MessageBubble({
               )}
 
               {message.messageType === 'DOCUMENT' && (
-                <div className="flex min-w-[200px] items-center gap-2.5 rounded-md bg-black/5 dark:bg-black/25 p-2.5">
+                <div className="flex min-w-[220px] items-center gap-2.5 rounded-md bg-black/5 dark:bg-black/25 p-2.5">
                   <FileText className="h-5 w-5 shrink-0 text-indigo-500" />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium">{message.text || 'Document'}</p>
-                    {message.mediaData && (
-                      <a
-                        href={message.mediaData}
-                        download={message.text || 'document'}
-                        className="text-xs font-medium hover:underline"
-                        style={{ color: 'var(--vc-accent)' }}
-                      >
-                        Download
-                      </a>
-                    )}
+                    <p className="truncate text-sm font-medium">
+                      {message.mediaFileName || message.text || 'Document'}
+                    </p>
+                    <div className="mt-0.5 flex items-center gap-2 text-xs">
+                      {message.mediaSizeBytes ? (
+                        <span className="text-[#667781] dark:text-[#8696A0] tabular-nums">
+                          {formatByteSize(message.mediaSizeBytes)}
+                        </span>
+                      ) : null}
+                      {resolvedUrl ? (
+                        <a
+                          href={resolvedUrl}
+                          download={message.mediaFileName || message.text || 'document'}
+                          className="font-medium hover:underline"
+                          style={{ color: 'var(--vc-accent)' }}
+                        >
+                          Download
+                        </a>
+                      ) : isChunked && !message.mediaPurged ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadChunked()}
+                          disabled={downloadingMedia}
+                          className="inline-flex items-center gap-1 font-medium hover:underline disabled:opacity-60"
+                          style={{ color: 'var(--vc-accent)' }}
+                        >
+                          {downloadingMedia && <Loader2 className="h-3 w-3 animate-spin" />}
+                          {downloadingMedia
+                            ? `Fetching ${Math.round(downloadProgress * 100)}%`
+                            : 'Fetch & save'}
+                        </button>
+                      ) : (
+                        <span className="text-[#667781] dark:text-[#8696A0]">
+                          {mediaDownloadError || 'Not saved on this browser'}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
               )}

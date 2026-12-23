@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   Ban,
   Bell,
@@ -6,15 +6,26 @@ import {
   Check,
   ChevronRight,
   Copy,
+  ExternalLink,
   Eye,
+  HardDrive,
   KeyRound,
   Lock,
   LogOut,
   Palette,
+  Smartphone,
   Star,
+  Trash2,
   Volume2,
 } from 'lucide-react';
+import { ANDROID_APP_DOWNLOAD_URL } from '../lib/constants';
 import { compressImageToDataUrl } from '../lib/media';
+import {
+  clearLocalMediaCache,
+  formatByteSize,
+  getLocalMediaStats,
+  type LocalMediaCacheStats,
+} from '../lib/mediaCache';
 import {
   NOTIFICATION_TONES,
   playNotificationSound,
@@ -103,7 +114,27 @@ export function SettingsModal({
   const [copiedId, setCopiedId] = useState(false);
   const [showBlockedList, setShowBlockedList] = useState(false);
   const [error, setError] = useState('');
+  const [cacheStats, setCacheStats] = useState<LocalMediaCacheStats | null>(null);
+  const [cacheNotice, setCacheNotice] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getLocalMediaStats().then((stats) => {
+      if (!cancelled) setCacheStats(stats);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleClearMediaCache = async () => {
+    const freed = await clearLocalMediaCache();
+    const updated = await getLocalMediaStats();
+    setCacheStats(updated);
+    setCacheNotice(`Cleared ${formatByteSize(freed)} of cached media.`);
+    window.setTimeout(() => setCacheNotice(null), 2600);
+  };
 
   const handleAvatarChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -627,6 +658,51 @@ export function SettingsModal({
               </button>
             </div>
           </div>
+        </section>
+
+        {/* Storage & data */}
+        <section className="space-y-3 border-t border-[#E9EDEF] dark:border-[#222D34] pt-4 text-sm">
+          <h4 className="flex items-center gap-1.5 text-xs font-semibold text-[#667781] dark:text-[#8696A0]">
+            <HardDrive className="h-3.5 w-3.5" /> Storage &amp; data
+          </h4>
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E9EDEF] dark:border-[#222D34] p-3">
+            <div className="min-w-0">
+              <p className="font-medium">Local media cache</p>
+              <p className="text-xs text-[#667781] dark:text-[#8696A0]">
+                {cacheNotice
+                  ? cacheNotice
+                  : cacheStats === null
+                    ? 'Calculating browser storage…'
+                    : `${formatByteSize(cacheStats.totalBytes)} across ${cacheStats.fileCount} file(s) · cloud chunks auto-delete after delivery`}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={!cacheStats || cacheStats.fileCount === 0}
+              onClick={() => void handleClearMediaCache()}
+              className="shrink-0 inline-flex items-center gap-1.5 rounded-md border border-[#E9EDEF] dark:border-[#374248] px-2.5 py-1.5 text-xs font-medium hover:bg-[#F7F8FA] dark:hover:bg-[#202C33] disabled:opacity-45 whitespace-nowrap"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Clear cache
+            </button>
+          </div>
+
+          <a
+            href={ANDROID_APP_DOWNLOAD_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#E9EDEF] dark:border-[#222D34] p-3 text-left transition-colors hover:bg-[#F7F8FA] dark:hover:bg-[#202C33]"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Smartphone className="h-4 w-4 shrink-0 text-[var(--vc-accent)]" />
+              <div className="min-w-0">
+                <p className="font-medium">Download VerdeChat for Android</p>
+                <p className="text-xs text-[#667781] dark:text-[#8696A0]">
+                  Install the mobile app to sync chats, stories &amp; calls
+                </p>
+              </div>
+            </div>
+            <ExternalLink className="h-4 w-4 shrink-0 text-[#667781]" />
+          </a>
         </section>
 
         <div className="border-t border-[#E9EDEF] dark:border-[#222D34] pt-4">

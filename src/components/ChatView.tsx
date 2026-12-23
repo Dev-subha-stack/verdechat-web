@@ -39,8 +39,10 @@ import {
   compressImageToDataUrl,
   formatDateDivider,
   formatDuration,
+  formatTimeShort,
   isSameDay,
 } from '../lib/media';
+import { getCachedObjectUrl } from '../lib/mediaCache';
 import type { ChatMessage, ChatThread, SavedSticker, ScheduledMessageItem, UserPublic } from '../types';
 import {
   EFFECT_OPTIONS,
@@ -89,6 +91,17 @@ interface ChatViewProps {
     burnAfterRead?: boolean;
     effect?: string | null;
   }) => Promise<void>;
+  onSendChunkedMedia?: (payload: {
+    messageType: ChatMessage['messageType'];
+    file: Blob;
+    fileName: string;
+    mimeType: string;
+    text?: string;
+    mediaDurationSec?: number;
+    waveform?: number[];
+    replyTo?: ChatMessage | null;
+    onProgress?: (fraction: number) => void;
+  }) => Promise<void>;
   onSendScheduledNow: (item: ScheduledMessageItem) => Promise<void>;
   onDeleteScheduled: (id: string) => Promise<void>;
   onReact: (msg: ChatMessage, emoji: string) => void;
@@ -105,7 +118,7 @@ interface ChatViewProps {
   onOpenSplitBill: () => void;
   onOpenSchedule: (draftText: string) => void;
   onTyping: (typing: boolean) => void;
-  onOpenPhoto?: (item: PhotoViewerItem) => void;
+  onOpenPhoto?: (item: PhotoViewerItem, gallery?: PhotoViewerItem[]) => void;
   onToggleFavoriteSticker?: (url: string, title: string, makeFavorite: boolean) => void;
   onRecordStickerUsed?: (url: string, title: string) => void;
 }
@@ -132,6 +145,7 @@ export function ChatView({
   onToggleArchive,
   onToggleMute,
   onSendMessage,
+  onSendChunkedMedia,
   onSendScheduledNow,
   onDeleteScheduled,
   onReact,
@@ -167,6 +181,7 @@ export function ChatView({
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [sending, setSending] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [canvasMenuPos, setCanvasMenuPos] = useState<{ x: number; y: number } | null>(null);
 
@@ -531,15 +546,29 @@ export function ChatView({
     setErrorMsg(null);
     setSending(true);
     try {
-      const dataUrl = await compressImageToDataUrl(file, 1024, 680_000);
-      await onSendMessage({
-        messageType: 'IMAGE',
-        text: text.trim(),
-        mediaData: dataUrl,
-        replyTo,
-        burnAfterRead: burnMode,
-        effect: selectedEffect,
-      });
+      // Send large images / GIFs via chunked store-and-forward relay for full quality
+      if (onSendChunkedMedia && (file.size > 480_000 || file.type === 'image/gif')) {
+        setUploadProgress(0.05);
+        await onSendChunkedMedia({
+          messageType: file.type === 'image/gif' ? 'GIF' : 'IMAGE',
+          file,
+          fileName: file.name || 'photo.jpg',
+          mimeType: file.type || 'image/jpeg',
+          text: text.trim(),
+          replyTo,
+          onProgress: (f) => setUploadProgress(f),
+        });
+      } else {
+        const dataUrl = await compressImageToDataUrl(file, 1024, 680_000);
+        await onSendMessage({
+          messageType: 'IMAGE',
+          text: text.trim(),
+          mediaData: dataUrl,
+          replyTo,
+          burnAfterRead: burnMode,
+          effect: selectedEffect,
+        });
+      }
       if (selectedEffect) triggerEffect(selectedEffect);
       setText('');
       setReplyTo(null);
@@ -548,6 +577,7 @@ export function ChatView({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not upload image.');
     } finally {
+      setUploadProgress(null);
       setSending(false);
     }
   };
@@ -561,29 +591,53 @@ export function ChatView({
     if (!file) return;
     setShowAttach(false);
     setErrorMsg(null);
-    if (file.size > 650_000) {
-      setErrorMsg(`${type === 'DOCUMENT' ? 'Document' : 'Media'} exceeds 650 KB cloud limit. Pick a smaller clip.`);
+    const maxBytes = onSendChunkedMedia ? 25 * 1024 * 1024 : 650_000;
+    if (file.size > maxBytes) {
+      setErrorMsg(
+        onSendChunkedMedia
+          ? `${type === 'DOCUMENT' ? 'Document' : 'Media'} exceeds 25 MB upload limit.`
+          : `${type === 'DOCUMENT' ? 'Document' : 'Media'} exceeds 650 KB cloud limit. Pick a smaller clip.`,
+      );
       return;
     }
     setSending(true);
     try {
-      const dataUrl = await blobToDataUrl(file);
-      await onSendMessage({
-        messageType: type,
-        text: type === 'DOCUMENT' ? file.name : text.trim() || file.name,
-        mediaData: dataUrl,
-        mediaDurationSec: type === 'AUDIO' ? 12 : type === 'VIDEO' ? 10 : undefined,
-        waveform:
-          type === 'AUDIO'
-            ? Array.from({ length: 24 }, () => Math.floor(6 + Math.random() * 18))
-            : undefined,
-        replyTo,
-      });
+      if (onSendChunkedMedia && file.size > 420_000) {
+        setUploadProgress(0.05);
+        await onSendChunkedMedia({
+          messageType: type,
+          file,
+          fileName: file.name || `${type.toLowerCase()}.bin`,
+          mimeType: file.type || 'application/octet-stream',
+          text: type === 'DOCUMENT' ? file.name : text.trim() || file.name,
+          mediaDurationSec: type === 'AUDIO' ? 12 : type === 'VIDEO' ? 10 : undefined,
+          waveform:
+            type === 'AUDIO'
+              ? Array.from({ length: 24 }, () => Math.floor(6 + Math.random() * 18))
+              : undefined,
+          replyTo,
+          onProgress: (f) => setUploadProgress(f),
+        });
+      } else {
+        const dataUrl = await blobToDataUrl(file);
+        await onSendMessage({
+          messageType: type,
+          text: type === 'DOCUMENT' ? file.name : text.trim() || file.name,
+          mediaData: dataUrl,
+          mediaDurationSec: type === 'AUDIO' ? 12 : type === 'VIDEO' ? 10 : undefined,
+          waveform:
+            type === 'AUDIO'
+              ? Array.from({ length: 24 }, () => Math.floor(6 + Math.random() * 18))
+              : undefined,
+          replyTo,
+        });
+      }
       setText('');
       setReplyTo(null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not upload file.');
     } finally {
+      setUploadProgress(null);
       setSending(false);
     }
   };
@@ -602,24 +656,42 @@ export function ChatView({
         stream.getTracks().forEach((t) => t.stop());
         const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
         if (blob.size === 0) return;
-        if (blob.size > 650_000) {
-          setErrorMsg('Voice message too long. Please keep clips under ~30 seconds.');
+        const maxBytes = onSendChunkedMedia ? 15 * 1024 * 1024 : 650_000;
+        if (blob.size > maxBytes) {
+          setErrorMsg('Voice message is too large to send.');
           return;
         }
         try {
-          const dataUrl = await blobToDataUrl(blob);
           const wave = Array.from({ length: 24 }, () => Math.floor(6 + Math.random() * 18));
-          await onSendMessage({
-            messageType: 'AUDIO',
-            text: 'Voice message',
-            mediaData: dataUrl,
-            mediaDurationSec: Math.max(1, recordSeconds),
-            waveform: wave,
-            replyTo,
-          });
+          if (onSendChunkedMedia && blob.size > 420_000) {
+            setUploadProgress(0.05);
+            await onSendChunkedMedia({
+              messageType: 'AUDIO',
+              file: blob,
+              fileName: `voice_${Date.now()}.webm`,
+              mimeType: blob.type || 'audio/webm',
+              text: 'Voice message',
+              mediaDurationSec: Math.max(1, recordSeconds),
+              waveform: wave,
+              replyTo,
+              onProgress: (f) => setUploadProgress(f),
+            });
+          } else {
+            const dataUrl = await blobToDataUrl(blob);
+            await onSendMessage({
+              messageType: 'AUDIO',
+              text: 'Voice message',
+              mediaData: dataUrl,
+              mediaDurationSec: Math.max(1, recordSeconds),
+              waveform: wave,
+              replyTo,
+            });
+          }
           setReplyTo(null);
         } catch (err) {
           setErrorMsg(err instanceof Error ? err.message : 'Could not send voice message.');
+        } finally {
+          setUploadProgress(null);
         }
       };
       mediaRecorderRef.current = recorder;
@@ -1043,7 +1115,37 @@ export function ChatView({
                     onDeleteForMe={onDeleteForMe}
                     onDeleteForEveryone={onDeleteForEveryone}
                     onPlayEffect={triggerEffect}
-                    onOpenPhoto={onOpenPhoto}
+                    onOpenPhoto={(clickedItem) => {
+                      if (!onOpenPhoto) return;
+                      const gallery: PhotoViewerItem[] = messages
+                        .filter(
+                          (m) =>
+                            !m.deletedForEveryone &&
+                            (m.messageType === 'IMAGE' ||
+                              m.messageType === 'GIF' ||
+                              m.messageType === 'VIDEO'),
+                        )
+                        .map((m) => {
+                          const url =
+                            m.id === clickedItem.id
+                              ? clickedItem.url
+                              : m.mediaData || getCachedObjectUrl(m.id);
+                          if (!url) return null;
+                          return {
+                            id: m.id,
+                            url,
+                            kind: m.messageType as 'IMAGE' | 'GIF' | 'VIDEO',
+                            caption: m.text || undefined,
+                            senderName: m.senderId === myUid ? 'You' : m.senderName,
+                            timestamp: formatTimeShort(m.createdAt),
+                            fileName: m.mediaFileName || undefined,
+                            sizeBytes: m.mediaSizeBytes || undefined,
+                            isGif: m.messageType === 'GIF',
+                          } as PhotoViewerItem;
+                        })
+                        .filter((entry): entry is PhotoViewerItem => entry !== null);
+                      onOpenPhoto(clickedItem, gallery.length > 0 ? gallery : [clickedItem]);
+                    }}
                     favoriteStickerUrls={favoriteStickerUrls}
                     onToggleFavoriteSticker={onToggleFavoriteSticker}
                   />
@@ -1130,6 +1232,25 @@ export function ChatView({
           </button>
         )}
       </div>
+
+      {/* Chunked media upload progress bar */}
+      {uploadProgress !== null && (
+        <div className="border-t border-[#E9EDEF] dark:border-[#222D34] bg-[#F7F8FA] dark:bg-[#182229] px-4 py-2">
+          <div className="flex items-center justify-between text-xs text-[#667781] dark:text-[#8696A0] mb-1">
+            <span>Uploading media…</span>
+            <span className="font-mono-tabular">{Math.round(uploadProgress * 100)}%</span>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/10 dark:bg-white/10">
+            <div
+              className="h-full transition-all duration-150"
+              style={{
+                width: `${Math.round(uploadProgress * 100)}%`,
+                backgroundColor: 'var(--vc-accent)',
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Feedback & Active modes bar */}
       {errorMsg && (

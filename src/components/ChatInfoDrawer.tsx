@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { compressImageToDataUrl, formatDuration, formatTimeShort } from '../lib/media';
+import { getCachedObjectUrl } from '../lib/mediaCache';
 import type { ChatMessage, ChatThread, UserPublic } from '../types';
 import { isSelfChat, isUserOnlineVisible, resolveChatAvatarUrl, resolveChatDisplayName } from '../types';
 import { Avatar } from './Avatar';
@@ -57,7 +58,7 @@ interface ChatInfoDrawerProps {
   onSetDisappearing: (seconds: number) => Promise<void>;
   onExitGroup: () => Promise<void>;
   onDeleteGroup: () => Promise<void>;
-  onOpenPhoto?: (item: PhotoViewerItem) => void;
+  onOpenPhoto?: (item: PhotoViewerItem, gallery?: PhotoViewerItem[]) => void;
 }
 
 const DISAPPEARING_OPTIONS = [
@@ -111,11 +112,26 @@ export function ChatInfoDrawer({
   const visibleMsgs = messages.filter(
     (m) => !m.deletedForEveryone && !(m.deletedForUids || []).includes(myUid),
   );
-  const mediaItems = visibleMsgs.filter(
-    (m) =>
-      (m.messageType === 'IMAGE' || m.messageType === 'GIF' || m.messageType === 'VIDEO') &&
-      Boolean(m.mediaData),
-  );
+  const mediaItems = visibleMsgs
+    .filter(
+      (m) => m.messageType === 'IMAGE' || m.messageType === 'GIF' || m.messageType === 'VIDEO',
+    )
+    .map((m) => ({ msg: m, url: m.mediaData || getCachedObjectUrl(m.id) }))
+    .filter((entry): entry is { msg: ChatMessage; url: string } => Boolean(entry.url));
+  const mediaGallery: PhotoViewerItem[] = mediaItems
+    .slice()
+    .reverse()
+    .map(({ msg: m, url }) => ({
+      id: m.id,
+      url,
+      kind: m.messageType as 'IMAGE' | 'GIF' | 'VIDEO',
+      caption: m.text || undefined,
+      senderName: m.senderId === myUid ? 'You' : m.senderName,
+      timestamp: formatTimeShort(m.createdAt),
+      fileName: m.mediaFileName || undefined,
+      sizeBytes: m.mediaSizeBytes || undefined,
+      isGif: m.messageType === 'GIF',
+    }));
   const linkItems = visibleMsgs.flatMap((m) =>
     extractAllUrls(m.text || '').map((url) => ({ msg: m, url })),
   );
@@ -402,34 +418,28 @@ export function ChatInfoDrawer({
               </p>
             ) : (
               <div className="grid grid-cols-3 gap-1.5">
-                {mediaItems.slice().reverse().slice(0, 18).map((m) =>
+                {mediaItems.slice().reverse().slice(0, 18).map(({ msg: m, url }, idx) =>
                   m.messageType === 'VIDEO' ? (
-                    <div
+                    <button
                       key={m.id}
-                      className="relative flex aspect-square items-center justify-center overflow-hidden rounded-lg bg-[#1F2C33] text-white"
+                      type="button"
+                      onClick={() => onOpenPhoto?.(mediaGallery[idx], mediaGallery)}
+                      className="relative flex aspect-square items-center justify-center overflow-hidden rounded-lg bg-[#1F2C33] text-white hover:opacity-90 transition-opacity"
                     >
                       <Play className="h-5 w-5" />
                       <span className="absolute bottom-1 left-1 rounded bg-black/60 px-1 py-0.5 font-mono-tabular text-[9px]">
                         {formatDuration(m.mediaDurationSec || 0)}
                       </span>
-                    </div>
+                    </button>
                   ) : (
                     <button
                       key={m.id}
                       type="button"
-                      onClick={() =>
-                        onOpenPhoto?.({
-                          url: m.mediaData!,
-                          caption: m.text || undefined,
-                          senderName: m.senderId === myUid ? 'You' : m.senderName,
-                          timestamp: formatTimeShort(m.createdAt),
-                          isGif: m.messageType === 'GIF',
-                        })
-                      }
+                      onClick={() => onOpenPhoto?.(mediaGallery[idx], mediaGallery)}
                       className="group relative aspect-square overflow-hidden rounded-lg bg-[#F0F2F5] dark:bg-[#202C33]"
                     >
                       <img
-                        src={m.mediaData!}
+                        src={url}
                         alt={m.text || 'Shared media'}
                         referrerPolicy="no-referrer"
                         className="h-full w-full object-cover transition-transform group-hover:scale-105"

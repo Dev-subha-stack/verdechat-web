@@ -17,8 +17,10 @@ import {
   MessageSquare,
   Phone,
   Settings,
+  Smartphone,
   Users,
 } from 'lucide-react';
+import { ANDROID_APP_DOWNLOAD_URL } from './lib/constants';
 import logoUrl from './assets/verdechat/ic_verdechat_fg.png';
 import heroUrl from './assets/verdechat/img_welcome_hero.jpg';
 import { AppLockOverlay } from './components/AppLockOverlay';
@@ -84,6 +86,7 @@ import {
   removeGroupMember,
   saveChatList,
   saveScheduledMessage,
+  sendChunkedMediaMessage,
   sendMessage,
   setDisappearingTimer,
   setOnlineStatus,
@@ -184,7 +187,10 @@ export default function App() {
   const [showPinSetup, setShowPinSetup] = useState(false);
   const [scheduleDraft, setScheduleDraft] = useState<string | null>(null);
   const [forwardingMsg, setForwardingMsg] = useState<ChatMessage | null>(null);
-  const [photoViewerItem, setPhotoViewerItem] = useState<PhotoViewerItem | null>(null);
+  const [photoViewerState, setPhotoViewerState] = useState<{
+    items: PhotoViewerItem[];
+    initialIndex: number;
+  } | null>(null);
   const [initError, setInitError] = useState<string | null>(null);
   const [customWallpaperUrl, setCustomWallpaperUrl] = useState<string | null>(() => loadCustomWallpaper());
   const [chatWallpapers, setChatWallpapers] = useState<Record<string, string>>(() => loadChatWallpapers());
@@ -1247,6 +1253,16 @@ export default function App() {
                         playSendSound(soundPrefsRef.current.volume);
                       }
                     }}
+                    onSendChunkedMedia={async (payload) => {
+                      await sendChunkedMediaMessage({
+                        chat: activeChat,
+                        senderName: myName,
+                        ...payload,
+                      });
+                      if (soundPrefsRef.current.sendEnabled) {
+                        playSendSound(soundPrefsRef.current.volume);
+                      }
+                    }}
                     onSendScheduledNow={async (item) => {
                       await sendMessage({
                         chat: activeChat,
@@ -1276,7 +1292,16 @@ export default function App() {
                     onOpenSplitBill={() => setShowSplitBill(true)}
                     onOpenSchedule={(draft) => setScheduleDraft(draft)}
                     onTyping={(typing) => void updateTypingStatus(activeChat.id, typing)}
-                    onOpenPhoto={(item) => setPhotoViewerItem(item)}
+                    onOpenPhoto={(item, gallery) => {
+                      const list = gallery && gallery.length > 0 ? gallery : [item];
+                      const foundIdx = list.findIndex((g) =>
+                        item.id ? g.id === item.id : g.url === item.url,
+                      );
+                      setPhotoViewerState({
+                        items: list,
+                        initialIndex: foundIdx >= 0 ? foundIdx : 0,
+                      });
+                    }}
                     onToggleFavoriteSticker={(url, title, makeFav) =>
                       void toggleStickerFavorite(url, title, makeFav)
                     }
@@ -1319,7 +1344,16 @@ export default function App() {
                         setActiveChatId(null);
                         setShowInfo(false);
                       }}
-                      onOpenPhoto={(item) => setPhotoViewerItem(item)}
+                      onOpenPhoto={(item, gallery) => {
+                        const list = gallery && gallery.length > 0 ? gallery : [item];
+                        const foundIdx = list.findIndex((g) =>
+                          item.id ? g.id === item.id : g.url === item.url,
+                        );
+                        setPhotoViewerState({
+                          items: list,
+                          initialIndex: foundIdx >= 0 ? foundIdx : 0,
+                        });
+                      }}
                     />
                   )}
                 </>
@@ -1356,6 +1390,15 @@ export default function App() {
                       Message yourself
                     </button>
                   </div>
+                  <a
+                    href={ANDROID_APP_DOWNLOAD_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-5 inline-flex items-center gap-1.5 text-xs font-medium text-[#667781] dark:text-[#8696A0] transition-colors hover:text-[#008069] dark:hover:text-[#25D366]"
+                  >
+                    <Smartphone className="h-3.5 w-3.5" />
+                    <span>Download VerdeChat for Android</span>
+                  </a>
                 </div>
               )}
             </div>
@@ -1800,8 +1843,13 @@ export default function App() {
           }}
         />
       )}
-      {photoViewerItem && (
-        <PhotoViewerModal item={photoViewerItem} onClose={() => setPhotoViewerItem(null)} />
+      {photoViewerState && photoViewerState.items.length > 0 && (
+        <PhotoViewerModal
+          item={photoViewerState.items[photoViewerState.initialIndex] || photoViewerState.items[0]}
+          items={photoViewerState.items}
+          initialIndex={photoViewerState.initialIndex}
+          onClose={() => setPhotoViewerState(null)}
+        />
       )}
     </div>
   );

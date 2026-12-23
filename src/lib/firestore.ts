@@ -14,8 +14,16 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  base64ToUint8,
+  deleteLocalMedia,
+  getLocalMedia,
+  saveLocalMedia,
+  uint8ToBase64,
+} from './mediaCache';
 import type {
   AudienceMode,
   CallDirection,
@@ -525,6 +533,315 @@ export async function sendMessage(input: SendMessageInput): Promise<void> {
   }
 }
 
+export const CHUNK_RAW_BYTES = 400 * 1024; // ~400 KB raw -> ~534 KB base64 (< 700 KB rule cap)
+export const MAX_WEB_CHUNKED_MEDIA_BYTES = 25 * 1024 * 1024; // 25 MB web safety limit
+
+export interface SendChunkedMediaInput {
+  chat: ChatThread;
+  senderName: string;
+  messageType: MessageType;
+  file: Blob;
+  fileName: string;
+  mimeType: string;
+  text?: string;
+  mediaDurationSec?: number;
+  waveform?: number[];
+  replyTo?: ChatMessage | null;
+  onProgress?: (fraction: number) => void;
+}
+
+export async function sendChunkedMediaMessage(input: SendChunkedMediaInput): Promise<string> {
+  const uid = requireUid();
+  if (input.file.size <= 0) {
+    throw new Error('Selected file is empty.');
+  }
+  if (input.file.size > MAX_WEB_CHUNKED_MEDIA_BYTES) {
+    throw new Error('File exceeds the 25 MB web upload limit.');
+  }
+
+  const msgId = makeId('m', 18);
+  const path = `chats/${input.chat.id}/messages/${msgId}`;
+  const cleanSender = (input.senderName.trim() || 'You').slice(0, 80);
+  const effectiveFileName = (input.fileName.trim() || `media_${Date.now()}`).slice(0, 180);
+  const effectiveMime = (input.mimeType.trim() || 'application/octet-stream').slice(0, 100);
+  const cleanText = (
+    (input.text || '').trim() ||
+    (input.messageType === 'DOCUMENT' ? effectiveFileName : '')
+  ).slice(0, 4000);
+
+  input.onProgress?.(0.04);
+
+  // Immediately cache locally in IndexedDB so the sender can view it right away
+  await saveLocalMedia({
+    messageId: msgId,
+    blob: input.file,
+    mimeType: effectiveMime,
+    fileName: effectiveFileName,
+    sizeBytes: input.file.size,
+    savedAt: Date.now(),
+  });
+
+  const members = input.chat.memberUids.slice(0, 50);
+  const hasRemoteRecipients = members.some((m) => m !== uid);
+  const uploadedChunkRefs: ReturnType<typeof doc>[] = [];
+  let chunkCount = 0;
+
+  try {
+    if (!hasRemoteRecipients) {
+      // Self-chat: already cached locally, zero cloud relay storage used
+      chunkCount = 0;
+      input.onProgress?.(0.9);
+    } else {
+      const buffer = new Uint8Array(await input.file.arrayBuffer());
+      const totalChunks = Math.max(1, Math.ceil(buffer.byteLength / CHUNK_RAW_BYTES));
+      if (totalChunks > 500) {
+        throw new Error('File exceeds maximum supported chunk limit.');
+      }
+      for (let i = 0; i < totalChunks; i++) {
+        const start = i * CHUNK_RAW_BYTES;
+        const end = Math.min(buffer.byteLength, start + CHUNK_RAW_BYTES);
+        const b64 = uint8ToBase64(buffer.subarray(start, end));
+        const chunkId = `c_${String(i).padStart(4, '0')}`;
+        const chunkRef = doc(db, 'chats', input.chat.id, 'messages', msgId, 'media_chunks', chunkId);
+        await setDoc(chunkRef, {
+          chatId: input.chat.id,
+          messageId: msgId,
+          senderId: uid,
+          memberUids: members,
+          chunkIndex: i,
+          totalChunks,
+          data: b64,
+          createdAt: serverTimestamp(),
+        });
+        uploadedChunkRefs.push(chunkRef);
+        input.onProgress?.(0.08 + ((i + 1) / totalChunks) * 0.82);
+      }
+      chunkCount = totalChunks;
+    }
+
+    let replyPreview: string | undefined;
+    if (input.replyTo) {
+      const rt = input.replyTo;
+      replyPreview = (
+        rt.messageType === 'IMAGE'
+          ? 'Photo'
+          : rt.messageType === 'GIF'
+            ? 'GIF'
+            : rt.messageType === 'STICKER'
+              ? 'Sticker'
+              : rt.messageType === 'VIDEO'
+                ? `Video (${rt.mediaDurationSec ?? 0}s)`
+                : rt.messageType === 'AUDIO'
+                  ? `Voice message (${rt.mediaDurationSec ?? 0}s)`
+                  : rt.messageType === 'DOCUMENT'
+                    ? `Document: ${rt.mediaFileName || rt.text}`
+                    : rt.text
+      ).slice(0, 180);
+    }
+
+    const payload: Record<string, unknown> = {
+      chatId: input.chat.id,
+      senderId: uid,
+      senderName: cleanSender,
+      memberUids: members,
+      messageType: input.messageType,
+      text: cleanText,
+      mediaChunkCount: chunkCount,
+      mediaSizeBytes: input.file.size,
+      mediaMimeType: effectiveMime,
+      mediaFileName: effectiveFileName,
+      mediaDownloadedBy: [uid],
+      mediaPurged: !hasRemoteRecipients,
+      reactions: {},
+      starredBy: [],
+      readBy: [uid],
+      forwarded: false,
+      edited: false,
+      deletedForEveryone: false,
+      burnAfterRead: false,
+      deletedForUids: [],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof input.mediaDurationSec === 'number') {
+      payload.mediaDurationSec = Math.max(0, Math.min(3600, Math.round(input.mediaDurationSec)));
+    }
+    if (input.waveform && input.waveform.length > 0) {
+      payload.waveform = input.waveform.slice(0, 40);
+    }
+    if (input.replyTo?.id) {
+      payload.replyToMessageId = input.replyTo.id.slice(0, 128);
+      payload.replyToSenderName = input.replyTo.senderName.slice(0, 80);
+      if (replyPreview) payload.replyToPreview = replyPreview;
+    }
+
+    await setDoc(doc(db, 'chats', input.chat.id, 'messages', msgId), payload);
+
+    const previewSummary = (
+      input.messageType === 'IMAGE'
+        ? cleanText
+          ? `Photo: ${cleanText}`
+          : 'Photo'
+        : input.messageType === 'VIDEO'
+          ? cleanText
+            ? `Video: ${cleanText}`
+            : `Video (${input.mediaDurationSec ?? 0}s)`
+          : input.messageType === 'AUDIO'
+            ? `Voice message (${input.mediaDurationSec ?? 0}s)`
+            : input.messageType === 'DOCUMENT'
+              ? `Document: ${effectiveFileName}`
+              : cleanText
+    ).slice(0, 500);
+
+    await updateDoc(doc(db, 'chats', input.chat.id), {
+      lastMessageText: previewSummary,
+      lastMessageType: input.messageType,
+      lastMessageSenderId: uid,
+      lastMessageSenderName: cleanSender,
+      lastMessageReadBy: [uid],
+      typingUids: arrayRemove(uid),
+      updatedAt: serverTimestamp(),
+    });
+
+    input.onProgress?.(1);
+    return msgId;
+  } catch (error) {
+    // Clean up partially uploaded chunks on failure
+    for (const ref of uploadedChunkRefs) {
+      await deleteDoc(ref).catch(() => {});
+    }
+    await deleteLocalMedia(msgId).catch(() => {});
+    handleFirestoreError(error, OperationType.CREATE, path);
+    throw error;
+  }
+}
+
+export async function purgeMediaChunks(
+  chatId: string,
+  messageId: string,
+  uid: string,
+): Promise<void> {
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'chats', chatId, 'messages', messageId, 'media_chunks'),
+        where('memberUids', 'array-contains', uid),
+      ),
+    );
+    if (snap.empty) return;
+    const docs = snap.docs;
+    for (let i = 0; i < docs.length; i += 400) {
+      const batch = writeBatch(db);
+      docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    }
+  } catch {
+    // Best-effort cleanup
+  }
+}
+
+async function markMediaDownloadedAndMaybePurge(
+  message: ChatMessage,
+  uid: string,
+): Promise<void> {
+  if (!message.chatId || !message.id) return;
+  try {
+    const msgRef = doc(db, 'chats', message.chatId, 'messages', message.id);
+    const prev = message.mediaDownloadedBy || [];
+    const updated = Array.from(new Set([...prev, uid])).slice(0, 50);
+    const requiredRecipients = (message.memberUids || []).filter((m) => m !== message.senderId);
+    const allDelivered = requiredRecipients.every((m) => updated.includes(m));
+
+    if (allDelivered && !message.mediaPurged) {
+      await purgeMediaChunks(message.chatId, message.id, uid);
+      const updates: Record<string, unknown> = {
+        mediaDownloadedBy: arrayUnion(uid),
+        mediaPurged: true,
+        updatedAt: serverTimestamp(),
+      };
+      if (message.mediaData) updates.mediaData = deleteField();
+      await updateDoc(msgRef, updates);
+    } else if (!prev.includes(uid)) {
+      await updateDoc(msgRef, {
+        mediaDownloadedBy: arrayUnion(uid),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Non-blocking delivery receipt
+  }
+}
+
+export async function downloadChunkedMediaAndPurgeIfDelivered(
+  message: ChatMessage,
+  onProgress?: (fraction: number) => void,
+): Promise<string | null> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return null;
+
+  // Serve immediately from IndexedDB if already cached locally
+  const cached = await getLocalMedia(message.id);
+  if (cached) {
+    onProgress?.(1);
+    void markMediaDownloadedAndMaybePurge(message, uid);
+    return cached.url;
+  }
+
+  if ((message.mediaChunkCount || 0) > 0 && !message.mediaPurged) {
+    try {
+      onProgress?.(0.08);
+      const snap = await getDocs(
+        query(
+          collection(db, 'chats', message.chatId, 'messages', message.id, 'media_chunks'),
+          where('memberUids', 'array-contains', uid),
+        ),
+      );
+      const chunks = snap.docs
+        .map((d) => d.data() as { chunkIndex?: number; data?: string })
+        .sort((a, b) => (a.chunkIndex ?? 0) - (b.chunkIndex ?? 0));
+
+      if (chunks.length === 0 || (message.mediaChunkCount && chunks.length < message.mediaChunkCount)) {
+        return null;
+      }
+
+      const byteParts: Uint8Array[] = [];
+      let totalLen = 0;
+      for (let i = 0; i < chunks.length; i++) {
+        const bytes = base64ToUint8(chunks[i].data || '');
+        byteParts.push(bytes);
+        totalLen += bytes.byteLength;
+        onProgress?.(0.12 + ((i + 1) / chunks.length) * 0.82);
+      }
+
+      const merged = new Uint8Array(totalLen);
+      let offset = 0;
+      for (const part of byteParts) {
+        merged.set(part, offset);
+        offset += part.byteLength;
+      }
+
+      const mimeType = message.mediaMimeType || 'application/octet-stream';
+      const fileName = message.mediaFileName || message.text || `verdechat_${message.id}`;
+      const blob = new Blob([merged], { type: mimeType });
+      const url = await saveLocalMedia({
+        messageId: message.id,
+        blob,
+        mimeType,
+        fileName,
+        sizeBytes: blob.size,
+        savedAt: Date.now(),
+      });
+      onProgress?.(1);
+      void markMediaDownloadedAndMaybePurge(message, uid);
+      return url;
+    } catch {
+      return null;
+    }
+  }
+
+  return message.mediaData || null;
+}
+
 export async function toggleReaction(
   chatId: string,
   message: ChatMessage,
@@ -624,6 +941,12 @@ export async function deleteMessageForEveryone(chatId: string, messageId: string
       edited: false,
       deletedForEveryone: true,
       mediaData: deleteField(),
+      mediaChunkCount: deleteField(),
+      mediaSizeBytes: deleteField(),
+      mediaMimeType: deleteField(),
+      mediaFileName: deleteField(),
+      mediaDownloadedBy: deleteField(),
+      mediaPurged: deleteField(),
       mediaDurationSec: deleteField(),
       waveform: deleteField(),
       replyToMessageId: deleteField(),
@@ -644,6 +967,11 @@ export async function deleteMessageForEveryone(chatId: string, messageId: string
       splitPaidUids: deleteField(),
       updatedAt: serverTimestamp(),
     });
+    const uid = auth.currentUser?.uid;
+    if (uid) {
+      void purgeMediaChunks(chatId, messageId, uid);
+    }
+    void deleteLocalMedia(messageId);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

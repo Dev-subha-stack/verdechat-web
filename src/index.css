@@ -1,0 +1,596 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --vc-accent: #00A884;
+  --vc-accent-dark: #008069;
+  --vc-accent-deep: #075E54;
+  --vc-outgoing-bg: #D9FDD3;
+  --vc-outgoing-text: #111B21;
+  --vc-chip-bg: #D8FDD2;
+  --vc-chip-text: #008069;
+  --vc-chat-bg: #EFEAE2;
+  --vc-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --vc-spring-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  --vc-bounce: cubic-bezier(0.18, 0.89, 0.32, 1.28);
+  --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+.dark {
+  --vc-outgoing-bg: #005C4B;
+  --vc-outgoing-text: #E9EDEF;
+  --vc-chip-bg: #0A332C;
+  --vc-chip-text: #25D366;
+  --vc-chat-bg: #0B141A;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  font-family: var(--font-sans);
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom scrollbars for split-pane workspace */
+.vc-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.vc-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.vc-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(134, 150, 160, 0.35);
+  border-radius: 9999px;
+}
+
+.vc-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(134, 150, 160, 0.55);
+}
+
+/* =========================================================
+   VerdeChat Juicy Spring Motion System (GPU-accelerated)
+   ========================================================= */
+
+@keyframes vcBubbleInMe {
+  0% {
+    opacity: 0;
+    transform: translate3d(18px, 14px, 0) scale(0.84);
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(-2px, -2px, 0) scale(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes vcBubbleInOther {
+  0% {
+    opacity: 0;
+    transform: translate3d(-18px, 14px, 0) scale(0.84);
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(2px, -2px, 0) scale(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes vcStickerPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.55) rotate(-7deg) translateY(16px);
+  }
+  58% {
+    opacity: 1;
+    transform: scale(1.09) rotate(2.5deg) translateY(-4px);
+  }
+  80% {
+    transform: scale(0.97) rotate(-1deg) translateY(1px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg) translateY(0);
+  }
+}
+
+@keyframes vcReactionPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.2) translateY(6px);
+  }
+  62% {
+    opacity: 1;
+    transform: scale(1.22) translateY(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes vcReactionBarIn {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.82);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes vcEmojiStagger {
+  0% {
+    opacity: 0;
+    transform: scale(0.35) translateY(8px);
+  }
+  68% {
+    opacity: 1;
+    transform: scale(1.2) translateY(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes vcMenuIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.88) translateY(-6px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes vcDrawerUp {
+  0% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.92);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.015);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes vcAttachTilePop {
+  0% {
+    opacity: 0;
+    transform: scale(0.45) translateY(14px);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.1) translateY(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes vcModalBackdrop {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes vcModalPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.88) translateY(16px);
+  }
+  68% {
+    opacity: 1;
+    transform: scale(1.02) translateY(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes vcSlideRight {
+  0% {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes vcSlideDown {
+  0% {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes vcTabIn {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.99);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes vcSendPop {
+  0% {
+    opacity: 0.4;
+    transform: scale(0.55) rotate(-24deg);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.12) rotate(4deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes vcBadgePop {
+  0% {
+    transform: scale(0);
+  }
+  70% {
+    transform: scale(1.22);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes vcTypingBounce {
+  0%, 60%, 100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+  30% {
+    transform: translateY(-3.5px);
+    opacity: 1;
+  }
+}
+
+@keyframes vcOnlinePulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(37, 211, 102, 0.55);
+  }
+  70% {
+    box-shadow: 0 0 0 5px rgba(37, 211, 102, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(37, 211, 102, 0);
+  }
+}
+
+@keyframes vcFloatGentle {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes vcRecordPulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.28);
+    opacity: 0.6;
+  }
+}
+
+@keyframes vcRowIn {
+  0% {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes vcCardRise {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.96);
+  }
+  68% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 0) scale(1.01);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes vcShake {
+  0%, 100% { transform: translateX(0); }
+  16% { transform: translateX(-8px); }
+  33% { transform: translateX(8px); }
+  50% { transform: translateX(-6px); }
+  66% { transform: translateX(6px); }
+  83% { transform: translateX(-3px); }
+}
+
+@keyframes vcRingPulse {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
+}
+
+@keyframes vcShimmer {
+  0% {
+    background-position: -220% 0;
+  }
+  100% {
+    background-position: 220% 0;
+  }
+}
+
+@keyframes vcUnreadPulse {
+  0%, 100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.22);
+  }
+}
+
+.vc-bubble-in-me {
+  transform-origin: bottom right;
+  animation: vcBubbleInMe 0.34s var(--vc-spring-soft) both;
+}
+
+.vc-bubble-in-other {
+  transform-origin: bottom left;
+  animation: vcBubbleInOther 0.34s var(--vc-spring-soft) both;
+}
+
+.vc-sticker-pop {
+  animation: vcStickerPop 0.52s var(--vc-spring) both;
+  transition: transform 0.22s var(--vc-spring);
+}
+
+.vc-sticker-pop:hover {
+  transform: scale(1.06) rotate(2deg);
+}
+
+.vc-reaction-pop {
+  animation: vcReactionPop 0.36s var(--vc-spring) both;
+}
+
+.vc-reaction-bar-in {
+  transform-origin: bottom center;
+  animation: vcReactionBarIn 0.26s var(--vc-spring) both;
+}
+
+.vc-emoji-stagger {
+  animation: vcEmojiStagger 0.34s var(--vc-spring) both;
+}
+
+.vc-menu-in {
+  transform-origin: top left;
+  animation: vcMenuIn 0.18s var(--vc-spring-soft) both;
+}
+
+.vc-drawer-up {
+  transform-origin: bottom center;
+  animation: vcDrawerUp 0.28s var(--vc-spring) both;
+}
+
+.vc-attach-tile {
+  animation: vcAttachTilePop 0.36s var(--vc-spring) both;
+}
+
+.vc-modal-backdrop {
+  animation: vcModalBackdrop 0.18s ease-out both;
+}
+
+.vc-modal-pop {
+  animation: vcModalPop 0.28s var(--vc-spring-soft) both;
+}
+
+.vc-slide-right {
+  animation: vcSlideRight 0.26s var(--vc-spring-soft) both;
+}
+
+.vc-slide-down {
+  animation: vcSlideDown 0.22s var(--vc-spring-soft) both;
+}
+
+.vc-tab-in {
+  animation: vcTabIn 0.26s var(--vc-spring-soft) both;
+}
+
+.vc-send-pop {
+  animation: vcSendPop 0.28s var(--vc-spring) both;
+}
+
+.vc-badge-pop {
+  animation: vcBadgePop 0.34s var(--vc-spring) both;
+}
+
+.vc-unread-pulse {
+  animation: vcBadgePop 0.34s var(--vc-spring) both, vcUnreadPulse 2.4s ease-in-out 0.4s infinite;
+}
+
+.vc-online-pulse {
+  animation: vcOnlinePulse 2.2s ease-out infinite;
+}
+
+.vc-float-gentle {
+  animation: vcFloatGentle 4.2s ease-in-out infinite;
+}
+
+.vc-record-pulse {
+  animation: vcRecordPulse 1.1s ease-in-out infinite;
+}
+
+.vc-row-in {
+  animation: vcRowIn 0.26s var(--vc-spring-soft) both;
+}
+
+.vc-card-rise {
+  animation: vcCardRise 0.36s var(--vc-spring-soft) both;
+}
+
+.vc-card-hover {
+  transition:
+    transform 0.24s var(--vc-spring),
+    box-shadow 0.22s ease,
+    border-color 0.2s ease,
+    background-color 0.18s ease;
+}
+
+.vc-card-hover:hover {
+  transform: translateY(-2.5px);
+  box-shadow: 0 10px 24px -10px rgba(0, 0, 0, 0.18);
+}
+
+.vc-card-hover:active {
+  transform: translateY(0) scale(0.985);
+}
+
+.vc-shake {
+  animation: vcShake 0.42s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+.vc-ring-wave {
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  border: 2px solid rgba(37, 211, 102, 0.65);
+  pointer-events: none;
+  animation: vcRingPulse 1.9s ease-out infinite;
+}
+
+.vc-ring-wave-delay {
+  animation-delay: 0.7s;
+}
+
+.vc-shimmer {
+  background: linear-gradient(
+    90deg,
+    rgba(134, 150, 160, 0.1) 25%,
+    rgba(134, 150, 160, 0.22) 50%,
+    rgba(134, 150, 160, 0.1) 75%
+  );
+  background-size: 220% 100%;
+  animation: vcShimmer 1.45s ease-in-out infinite;
+}
+
+.vc-press {
+  transition:
+    transform 0.2s var(--vc-spring),
+    background-color 0.16s ease,
+    color 0.16s ease,
+    box-shadow 0.2s ease,
+    opacity 0.16s ease;
+}
+
+.vc-press:hover:not(:disabled) {
+  transform: scale(1.045);
+}
+
+.vc-press:active:not(:disabled) {
+  transform: scale(0.91);
+}
+
+.vc-row-press {
+  transition:
+    transform 0.18s var(--vc-spring-soft),
+    background-color 0.14s ease;
+}
+
+.vc-row-press:active {
+  transform: scale(0.985);
+}
+
+.vc-typing-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  vertical-align: middle;
+}
+
+.vc-typing-dots span {
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background-color: currentColor;
+  animation: vcTypingBounce 1.15s ease-in-out infinite;
+}
+
+.vc-typing-dots span:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.vc-typing-dots span:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

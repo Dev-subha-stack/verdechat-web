@@ -1,0 +1,6 @@
+{
+  "name": "VerdeChat",
+  "description": "Real-time messaging web app synced with VerdeChat's Firestore database — chats, groups, status updates, channels, communities, and calls.",
+  "requestFramePermissions": ["camera", "microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

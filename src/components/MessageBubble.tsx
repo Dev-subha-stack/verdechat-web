@@ -1,0 +1,735 @@
+import { useRef, useState } from 'react';
+import {
+  Check,
+  CheckCheck,
+  ChevronDown,
+  Copy,
+  FileText,
+  Flame,
+  Forward,
+  Info,
+  MapPin,
+  Pause,
+  Pencil,
+  Pin,
+  Play,
+  Receipt,
+  Reply,
+  SmilePlus,
+  Sparkles,
+  Star,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { formatDuration, formatTimeShort } from '../lib/media';
+import type { ChatMessage, ChatThread } from '../types';
+import { parsePollVoteIndices, QUICK_REACTIONS } from '../types';
+import { ContextMenu, type ContextMenuItem } from './ContextMenu';
+
+interface MessageBubbleProps {
+  message: ChatMessage;
+  chat: ChatThread;
+  myUid: string;
+  showSenderName: boolean;
+  isPinned: boolean;
+  readReceiptsEnabled: boolean;
+  onReact: (msg: ChatMessage, emoji: string) => void;
+  onReply: (msg: ChatMessage) => void;
+  onStar: (msg: ChatMessage) => void;
+  onVotePoll: (msg: ChatMessage, idx: number) => void;
+  onToggleSplitPaid: (msg: ChatMessage) => void;
+  onEdit: (msg: ChatMessage) => void;
+  onForward: (msg: ChatMessage) => void;
+  onPin: (msg: ChatMessage | null) => void;
+  onDeleteForMe: (msg: ChatMessage) => void;
+  onDeleteForEveryone: (msg: ChatMessage) => void;
+  onPlayEffect?: (effect: string) => void;
+}
+
+export function MessageBubble({
+  message,
+  chat,
+  myUid,
+  showSenderName,
+  isPinned,
+  readReceiptsEnabled,
+  onReact,
+  onReply,
+  onStar,
+  onVotePoll,
+  onToggleSplitPaid,
+  onEdit,
+  onForward,
+  onPin,
+  onDeleteForMe,
+  onDeleteForEveryone,
+  onPlayEffect,
+}: MessageBubbleProps) {
+  const [contextMenuPos, setContextMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const [reactOpen, setReactOpen] = useState(false);
+  const [showInfo, setShowInfo] = useState(false);
+  const [revealed, setRevealed] = useState(false);
+  const [secretLeft, setSecretLeft] = useState(10);
+  const [playing, setPlaying] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  const revealSecret = () => {
+    setRevealed(true);
+    setSecretLeft(10);
+    const interval = window.setInterval(() => {
+      setSecretLeft((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(interval);
+          setRevealed(false);
+          return 10;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+  };
+
+  if (message.messageType === 'SYSTEM') {
+    return (
+      <div className="my-2 flex justify-center">
+        <span className="rounded-md bg-[#F7F8FA]/90 dark:bg-[#182229]/90 px-3 py-1 text-xs text-[#667781] dark:text-[#8696A0] shadow-xs">
+          {message.text}
+        </span>
+      </div>
+    );
+  }
+
+  const isMe = message.senderId === myUid;
+  const isStarred = (message.starredBy || []).includes(myUid);
+  const isFramelessSticker =
+    message.messageType === 'STICKER' &&
+    !message.deletedForEveryone &&
+    Boolean(message.mediaData) &&
+    !message.burnAfterRead;
+  const reactionEntries = Object.entries(message.reactions || {});
+  const groupedReactions = reactionEntries.reduce<Record<string, string[]>>((acc, [uid, emoji]) => {
+    if (!acc[emoji]) acc[emoji] = [];
+    acc[emoji].push(uid);
+    return acc;
+  }, {});
+
+  const othersRead = (message.readBy || []).some((u) => u !== myUid);
+  const allRead = chat.memberUids.filter((u) => u !== myUid).every((u) => (message.readBy || []).includes(u));
+  const showBlueTicks = isMe && readReceiptsEnabled && (othersRead || allRead) && chat.memberUids.length > 1;
+
+  const toggleAudio = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (playing) {
+      el.pause();
+      setPlaying(false);
+    } else {
+      void el.play().then(() => setPlaying(true)).catch(() => {});
+    }
+  };
+
+  const handleCopy = () => {
+    if (message.text) {
+      void navigator.clipboard.writeText(message.text).catch(() => {});
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1200);
+    }
+  };
+
+  const openContextMenu = (x: number, y: number) => {
+    setReactOpen(false);
+    setContextMenuPos({ x, y });
+  };
+
+  const menuItems: ContextMenuItem[] = [
+    {
+      id: 'info',
+      label: 'Message info',
+      icon: <Info className="h-4 w-4" />,
+      onClick: () => setShowInfo(true),
+    },
+    {
+      id: 'reply',
+      label: 'Reply',
+      icon: <Reply className="h-4 w-4" />,
+      onClick: () => onReply(message),
+    },
+    ...(message.text && !message.deletedForEveryone && !isFramelessSticker
+      ? [
+          {
+            id: 'copy',
+            label: copied ? 'Copied' : 'Copy',
+            icon: <Copy className="h-4 w-4" />,
+            onClick: handleCopy,
+          },
+        ]
+      : []),
+    ...(!message.deletedForEveryone
+      ? [
+          {
+            id: 'forward',
+            label: 'Forward',
+            icon: <Forward className="h-4 w-4" />,
+            onClick: () => onForward(message),
+          },
+          {
+            id: 'pin',
+            label: isPinned ? 'Unpin' : 'Pin',
+            icon: <Pin className="h-4 w-4" />,
+            onClick: () => onPin(isPinned ? null : message),
+          },
+          {
+            id: 'star',
+            label: isStarred ? 'Unstar' : 'Star',
+            icon: (
+              <Star
+                className={`h-4 w-4 ${isStarred ? 'text-amber-500 fill-amber-500' : ''}`}
+              />
+            ),
+            onClick: () => onStar(message),
+          },
+        ]
+      : []),
+    ...(isMe && message.messageType === 'TEXT' && !message.deletedForEveryone
+      ? [
+          {
+            id: 'edit',
+            label: 'Edit',
+            icon: <Pencil className="h-4 w-4" />,
+            onClick: () => onEdit(message),
+          },
+        ]
+      : []),
+    {
+      id: 'delete-me',
+      label: 'Delete for me',
+      icon: <Trash2 className="h-4 w-4" />,
+      danger: true,
+      dividerBefore: true,
+      onClick: () => onDeleteForMe(message),
+    },
+    ...(isMe && !message.deletedForEveryone
+      ? [
+          {
+            id: 'delete-all',
+            label: 'Delete for everyone',
+            icon: <Trash2 className="h-4 w-4" />,
+            danger: true,
+            onClick: () => onDeleteForEveryone(message),
+          },
+        ]
+      : []),
+  ];
+
+  return (
+    <div
+      className={`group relative flex w-full ${isMe ? 'justify-end' : 'justify-start'} mb-1`}
+      onMouseLeave={() => {
+        setReactOpen(false);
+      }}
+    >
+      <div
+        className={`relative max-w-[82%] sm:max-w-[68%] ${reactionEntries.length > 0 ? 'mb-3' : ''} ${
+          isFramelessSticker ? '' : isMe ? 'vc-bubble-in-me' : 'vc-bubble-in-other'
+        }`}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openContextMenu(e.clientX, e.clientY);
+        }}
+      >
+        {/* Floating action bar on hover */}
+        {!message.deletedForEveryone && (
+          <div
+            className={`absolute top-1 z-20 hidden group-hover:flex items-center gap-0.5 rounded-full bg-white dark:bg-[#233138] border border-[#E9EDEF] dark:border-[#2A3942] px-1 py-0.5 shadow-sm ${
+              isMe ? 'right-full mr-1.5' : 'left-full ml-1.5'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => setReactOpen((v) => !v)}
+              className="rounded-full p-1 text-[#667781] hover:bg-[#F0F2F5] dark:hover:bg-[#111B21]"
+              title="React"
+            >
+              <SmilePlus className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onReply(message)}
+              className="rounded-full p-1 text-[#667781] hover:bg-[#F0F2F5] dark:hover:bg-[#111B21]"
+              title="Reply"
+            >
+              <Reply className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                openContextMenu(rect.left, rect.bottom + 4);
+              }}
+              className="rounded-full p-1 text-[#667781] hover:bg-[#F0F2F5] dark:hover:bg-[#111B21]"
+              title="Message options"
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Quick reaction picker */}
+        {reactOpen && (
+          <div
+            className={`vc-reaction-bar-in absolute -top-11 z-30 flex items-center gap-1 rounded-full bg-white dark:bg-[#233138] border border-[#E9EDEF] dark:border-[#2A3942] px-2 py-1 shadow-lg ${
+              isMe ? 'right-0' : 'left-0'
+            }`}
+          >
+            {QUICK_REACTIONS.map((emoji, idx) => (
+              <button
+                key={emoji}
+                type="button"
+                onClick={() => {
+                  onReact(message, emoji);
+                  setReactOpen(false);
+                }}
+                style={{ animationDelay: `${idx * 30}ms` }}
+                className="vc-emoji-stagger vc-press text-base hover:scale-125 px-0.5"
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Old inline menu replaced by viewport-aware WhatsApp Web ContextMenu */}
+
+        {/* Bubble surface (frameless for stickers) */}
+        <div
+          className={
+            isFramelessSticker
+              ? 'bg-transparent p-0 shadow-none'
+              : `rounded-lg px-3 py-2 shadow-[0_1px_0.5px_rgba(11,20,26,0.13)] ${
+                  isMe
+                    ? 'bg-[var(--vc-outgoing-bg)] text-[var(--vc-outgoing-text)] rounded-tr-xs'
+                    : 'bg-white dark:bg-[#202C33] text-[#111B21] dark:text-[#E9EDEF] rounded-tl-xs'
+                }`
+          }
+        >
+          {showSenderName && !isMe && !isFramelessSticker && (
+            <p
+              className="mb-0.5 text-xs font-semibold"
+              style={{ color: 'var(--vc-accent)' }}
+            >
+              {message.senderName}
+            </p>
+          )}
+          {showSenderName && !isMe && isFramelessSticker && (
+            <span
+              className="mb-1 inline-block rounded-full bg-white/85 dark:bg-black/55 px-2 py-0.5 text-[10.5px] font-semibold backdrop-blur-xs"
+              style={{ color: 'var(--vc-accent)' }}
+            >
+              {message.senderName}
+            </span>
+          )}
+
+          {message.forwarded && !message.deletedForEveryone && (
+            <p className="mb-1 flex items-center gap-1 text-[11px] italic text-[#667781] dark:text-[#8696A0]">
+              <Forward className="h-3 w-3" /> Forwarded
+            </p>
+          )}
+
+          {message.replyToPreview && !message.deletedForEveryone && (
+            <div className="mb-1.5 rounded-md bg-black/5 dark:bg-black/25 px-2.5 py-1.5 text-xs">
+              <p className="font-semibold" style={{ color: 'var(--vc-accent)' }}>
+                {message.replyToSenderName || 'Message'}
+              </p>
+              <p className="line-clamp-2 text-[#667781] dark:text-[#8696A0]">
+                {message.replyToPreview}
+              </p>
+            </div>
+          )}
+
+          {/* Message Body */}
+          {message.deletedForEveryone ? (
+            <p className="text-sm italic text-[#667781] dark:text-[#8696A0]">
+              This message was deleted
+            </p>
+          ) : message.burnAfterRead && !revealed && !isMe ? (
+            <button
+              type="button"
+              onClick={revealSecret}
+              className="flex items-center gap-2 rounded-md bg-amber-500/15 px-3 py-2 text-xs font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-500/25"
+            >
+              <Flame className="h-4 w-4 text-amber-500" />
+              Tap to view secret message (10s)
+            </button>
+          ) : (
+            <>
+              {message.burnAfterRead && revealed && !isMe && (
+                <div className="mb-1 flex items-center gap-1 font-mono-tabular text-[10.5px] font-medium text-amber-600 dark:text-amber-400">
+                  <Flame className="h-3 w-3" />
+                  <span>Hiding in {secretLeft}s</span>
+                </div>
+              )}
+              {message.effect && onPlayEffect && (
+                <button
+                  type="button"
+                  onClick={() => onPlayEffect(message.effect!)}
+                  className="mb-1 inline-flex items-center gap-1 text-[10.5px] font-medium opacity-80 hover:opacity-100"
+                  style={{ color: 'var(--vc-accent)' }}
+                  title="Replay effect"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  <span>{message.effect.charAt(0) + message.effect.slice(1).toLowerCase()}</span>
+                </button>
+              )}
+              {isFramelessSticker && message.mediaData && (
+                <div className="vc-sticker-pop py-0.5">
+                  <img
+                    src={message.mediaData}
+                    alt={message.text || 'Sticker'}
+                    referrerPolicy="no-referrer"
+                    className="h-[168px] w-[168px] object-contain select-none drop-shadow-sm"
+                  />
+                </div>
+              )}
+
+              {(message.messageType === 'IMAGE' || message.messageType === 'GIF') &&
+                message.mediaData && (
+                  <div className="relative mb-1.5 overflow-hidden rounded-md">
+                    <img
+                      src={message.mediaData}
+                      alt={message.text || (message.messageType === 'GIF' ? 'GIF' : 'Shared photo')}
+                      referrerPolicy="no-referrer"
+                      className="max-h-72 w-full object-cover"
+                    />
+                    {message.messageType === 'GIF' && (
+                      <span className="pointer-events-none absolute bottom-2 left-2 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-bold tracking-wide text-white backdrop-blur-xs">
+                        GIF
+                      </span>
+                    )}
+                  </div>
+                )}
+
+              {message.messageType === 'STICKER' && !isFramelessSticker && message.mediaData && (
+                <div className="mb-1 flex justify-center">
+                  <img
+                    src={message.mediaData}
+                    alt={message.text || 'Sticker'}
+                    referrerPolicy="no-referrer"
+                    className="h-[168px] w-[168px] object-contain select-none"
+                  />
+                </div>
+              )}
+
+              {message.messageType === 'VIDEO' && message.mediaData && (
+                <video
+                  controls
+                  src={message.mediaData}
+                  className="mb-1.5 max-h-72 w-full rounded-md bg-black"
+                />
+              )}
+
+              {message.messageType === 'AUDIO' && (
+                <div className="flex min-w-[220px] items-center gap-2.5 py-1">
+                  {message.mediaData && (
+                    <audio
+                      ref={audioRef}
+                      src={message.mediaData}
+                      onEnded={() => setPlaying(false)}
+                      className="hidden"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={toggleAudio}
+                    disabled={!message.mediaData}
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-40"
+                    style={{ backgroundColor: 'var(--vc-accent)' }}
+                    aria-label={playing ? 'Pause voice note' : 'Play voice note'}
+                  >
+                    {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 ml-0.5" />}
+                  </button>
+                  <div className="flex flex-1 flex-col gap-1">
+                    <div className="flex h-6 items-center gap-[2px]">
+                      {(message.waveform && message.waveform.length > 0
+                        ? message.waveform
+                        : [12, 24, 18, 30, 14, 22, 28, 16, 26, 20, 12, 24, 18, 22, 16, 14]
+                      )
+                        .slice(0, 28)
+                        .map((amp, i) => (
+                          <span
+                            key={i}
+                            className="w-[3px] rounded-full bg-[#667781]/50 dark:bg-[#8696A0]/60"
+                            style={{ height: `${Math.max(4, Math.min(24, Number(amp)))}px` }}
+                          />
+                        ))}
+                    </div>
+                    <span className="font-mono-tabular text-[11px] text-[#667781] dark:text-[#8696A0]">
+                      {formatDuration(message.mediaDurationSec || 0)}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {message.messageType === 'POLL' && (
+                <div className="min-w-[230px] space-y-2 py-0.5">
+                  <p className="text-sm font-semibold">{message.pollQuestion}</p>
+                  <p className="text-[11px] text-[#667781] dark:text-[#8696A0]">
+                    {message.pollAllowMultiple ? 'Select one or more' : 'Select one'}
+                  </p>
+                  {(() => {
+                    const votes = message.pollVotes || {};
+                    const counts = (message.pollOptions || []).map((_, idx) =>
+                      Object.values(votes).filter((raw) => parsePollVoteIndices(raw).includes(idx)).length,
+                    );
+                    const totalVotes = counts.reduce((a, b) => a + b, 0);
+                    const myVotes = new Set(parsePollVoteIndices(votes[myUid]));
+                    return (message.pollOptions || []).map((opt, idx) => {
+                      const pct = totalVotes > 0 ? Math.round((counts[idx] / totalVotes) * 100) : 0;
+                      const picked = myVotes.has(idx);
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => onVotePoll(message, idx)}
+                          className="relative w-full overflow-hidden rounded-md border border-[#E9EDEF] dark:border-[#2A3942] bg-white/60 dark:bg-black/20 px-2.5 py-1.5 text-left text-xs transition-colors hover:border-[var(--vc-accent)]"
+                        >
+                          <div
+                            className="absolute inset-y-0 left-0 opacity-20 transition-all duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)]"
+                            style={{ width: `${pct}%`, backgroundColor: 'var(--vc-accent)' }}
+                          />
+                          <div className="relative flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-1.5 font-medium">
+                              <span
+                                className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border ${
+                                  picked ? 'border-transparent text-white' : 'border-[#8696A0]'
+                                }`}
+                                style={{ backgroundColor: picked ? 'var(--vc-accent)' : undefined }}
+                              >
+                                {picked && <Check className="h-2.5 w-2.5" />}
+                              </span>
+                              {opt}
+                            </span>
+                            <span className="font-mono-tabular text-[11px] text-[#667781] dark:text-[#8696A0]">
+                              {counts[idx]}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    });
+                  })()}
+                </div>
+              )}
+
+              {message.messageType === 'LOCATION' && (
+                <a
+                  href={`https://www.google.com/maps?q=${message.latitude ?? 0},${message.longitude ?? 0}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex min-w-[200px] items-center gap-2.5 rounded-md bg-black/5 dark:bg-black/25 p-2.5 hover:bg-black/10 transition-colors"
+                >
+                  <div
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white"
+                    style={{ backgroundColor: 'var(--vc-accent)' }}
+                  >
+                    <MapPin className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium">{message.locationName || 'Shared location'}</p>
+                    <p className="font-mono-tabular text-[11px] text-[#667781] dark:text-[#8696A0]">
+                      {message.latitude?.toFixed(4)}, {message.longitude?.toFixed(4)}
+                    </p>
+                  </div>
+                </a>
+              )}
+
+              {message.messageType === 'DOCUMENT' && (
+                <div className="flex min-w-[200px] items-center gap-2.5 rounded-md bg-black/5 dark:bg-black/25 p-2.5">
+                  <FileText className="h-5 w-5 shrink-0 text-indigo-500" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium">{message.text || 'Document'}</p>
+                    {message.mediaData && (
+                      <a
+                        href={message.mediaData}
+                        download={message.text || 'document'}
+                        className="text-xs font-medium hover:underline"
+                        style={{ color: 'var(--vc-accent)' }}
+                      >
+                        Download
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {message.messageType === 'SPLIT_BILL' && (
+                <div className="min-w-[220px] space-y-2 rounded-md bg-black/5 dark:bg-black/25 p-2.5">
+                  <div className="flex items-center gap-2">
+                    <Receipt className="h-4 w-4 shrink-0" style={{ color: 'var(--vc-accent)' }} />
+                    <span className="text-sm font-semibold">{message.text || 'Split bill'}</span>
+                  </div>
+                  <div className="flex items-baseline justify-between text-xs">
+                    <span className="text-[#667781] dark:text-[#8696A0]">Total</span>
+                    <span className="font-mono-tabular text-sm font-semibold">
+                      ${(message.splitTotal || 0).toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-[#667781] dark:text-[#8696A0]">
+                    <span>
+                      {(message.splitPaidUids || []).length}/{Math.max(1, chat.memberUids.length)} paid
+                    </span>
+                    <span>
+                      ${((message.splitTotal || 0) / Math.max(1, chat.memberUids.length)).toFixed(2)} each
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onToggleSplitPaid(message)}
+                    className="w-full rounded-md py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90"
+                    style={{
+                      backgroundColor: (message.splitPaidUids || []).includes(myUid)
+                        ? '#64748B'
+                        : 'var(--vc-accent)',
+                    }}
+                  >
+                    {(message.splitPaidUids || []).includes(myUid) ? 'Paid · Tap to undo' : 'Mark as paid'}
+                  </button>
+                </div>
+              )}
+
+              {message.text &&
+                !isFramelessSticker &&
+                message.messageType !== 'STICKER' &&
+                message.messageType !== 'DOCUMENT' &&
+                message.messageType !== 'SPLIT_BILL' && (
+                  <p className="whitespace-pre-wrap break-words text-[14.2px] leading-[1.42]">
+                    {message.text}
+                  </p>
+                )}
+            </>
+          )}
+
+          {/* Timestamp & status meta */}
+          <div
+            className={
+              isFramelessSticker
+                ? `mt-1 flex ${isMe ? 'justify-end' : 'justify-start'}`
+                : 'mt-1 flex items-center justify-end gap-1 text-[10.5px] text-[#667781] dark:text-[#8696A0]'
+            }
+          >
+            <div
+              className={
+                isFramelessSticker
+                  ? 'inline-flex items-center gap-1 rounded-full bg-white/85 dark:bg-black/55 px-2 py-0.5 text-[10.5px] text-[#54656F] dark:text-[#E9EDEF] backdrop-blur-xs shadow-xs'
+                  : 'inline-flex items-center gap-1'
+              }
+            >
+              {message.burnAfterRead && !message.deletedForEveryone && (
+                <Flame className="h-3 w-3 text-amber-500" />
+              )}
+              {isPinned && <Pin className="h-2.5 w-2.5" />}
+              {isStarred && <Star className="h-2.5 w-2.5 fill-amber-500 text-amber-500" />}
+              {message.edited && !message.deletedForEveryone && <span>edited</span>}
+              <span className="font-mono-tabular">{formatTimeShort(message.createdAt)}</span>
+              {isMe && !message.deletedForEveryone && (
+                showBlueTicks ? (
+                  <CheckCheck className="h-3.5 w-3.5 text-[#53BDEB]" />
+                ) : (
+                  <Check className="h-3.5 w-3.5" />
+                )
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Reaction strip anchored under bubble */}
+        {Object.keys(groupedReactions).length > 0 && (
+          <div
+            className={`absolute -bottom-3.5 flex items-center gap-1 ${isMe ? 'right-1' : 'left-1'}`}
+          >
+            {Object.entries(groupedReactions).map(([emoji, uids]) => (
+              <button
+                key={`${emoji}_${uids.length}`}
+                type="button"
+                onClick={() => onReact(message, emoji)}
+                className="vc-reaction-pop vc-press flex items-center gap-0.5 rounded-full border border-[#E9EDEF] dark:border-[#2A3942] bg-white dark:bg-[#233138] px-1.5 py-0.5 text-[11px] shadow-xs"
+              >
+                <span>{emoji}</span>
+                {uids.length > 1 && <span className="font-mono-tabular text-[10px]">{uids.length}</span>}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {contextMenuPos && (
+        <ContextMenu
+          x={contextMenuPos.x}
+          y={contextMenuPos.y}
+          items={menuItems}
+          showReactions={!message.deletedForEveryone}
+          selectedReaction={message.reactions?.[myUid]}
+          onSelectReaction={(emoji) => onReact(message, emoji)}
+          onClose={() => setContextMenuPos(null)}
+        />
+      )}
+
+      {showInfo && (
+        <div
+          className="vc-modal-backdrop fixed inset-0 z-[105] flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+          onClick={() => setShowInfo(false)}
+        >
+          <div
+            className="vc-modal-pop w-full max-w-xs rounded-xl bg-white dark:bg-[#111B21] border border-[#E9EDEF] dark:border-[#222D34] p-4 shadow-xl text-xs text-[#111B21] dark:text-[#E9EDEF]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <h4 className="font-display text-sm font-semibold">Message info</h4>
+              <button
+                type="button"
+                onClick={() => setShowInfo(false)}
+                className="rounded p-1 text-[#667781] hover:bg-[#F0F2F5] dark:hover:bg-[#202C33]"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-2 text-[#54656F] dark:text-[#AEBAC1]">
+              <div className="flex justify-between">
+                <span>Sender</span>
+                <span className="font-medium text-[#111B21] dark:text-[#E9EDEF]">
+                  {isMe ? 'You' : message.senderName}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Sent</span>
+                <span className="font-mono-tabular">
+                  {message.createdAt?.toDate
+                    ? message.createdAt.toDate().toLocaleString()
+                    : formatTimeShort(message.createdAt)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Read by</span>
+                <span className="font-mono-tabular">
+                  {(message.readBy || []).length} / {Math.max(1, chat.memberUids.length)}
+                </span>
+              </div>
+              {message.edited && (
+                <div className="flex justify-between">
+                  <span>Status</span>
+                  <span>Edited</span>
+                </div>
+              )}
+              {isStarred && (
+                <div className="flex justify-between">
+                  <span>Starred</span>
+                  <span className="text-amber-500">Yes</span>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

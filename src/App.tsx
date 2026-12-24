@@ -19,6 +19,7 @@ import {
   Settings,
   Smartphone,
   Users,
+  X,
 } from 'lucide-react';
 import { ANDROID_APP_DOWNLOAD_URL } from './lib/constants';
 import logoUrl from './assets/verdechat/ic_verdechat_fg.png';
@@ -31,6 +32,7 @@ import { ChatInfoDrawer } from './components/ChatInfoDrawer';
 import { ChatsSidebar } from './components/ChatsSidebar';
 import { ChatView } from './components/ChatView';
 import { CommunitiesView } from './components/CommunitiesView';
+import { FeedbackModal } from './components/FeedbackModal';
 import { LockedChatsDialog } from './components/LockedChatsDialog';
 import {
   CustomListModal,
@@ -71,8 +73,10 @@ import {
   editMessage,
   ensureUserInitialized,
   exitGroup,
+  isCurrentUserAdmin,
   logCall,
   lookupUserById,
+  makeCallSessionId,
   markChatAsRead,
   markChatAsUnread,
   markMessageRead,
@@ -132,7 +136,7 @@ import {
   unlockAudio,
   type SoundPreferences,
 } from './lib/sounds';
-import { WebRtcCallController } from './lib/webrtc';
+import { describeMediaError, WebRtcCallController } from './lib/webrtc';
 import type {
   CallLog,
   CallSession,
@@ -175,6 +179,7 @@ export default function App() {
   const [pendingChat, setPendingChat] = useState<ChatThread | null>(null);
   const [showInfo, setShowInfo] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showFeedback, setShowFeedback] = useState(false);
   const [showThemeStudio, setShowThemeStudio] = useState(false);
   const [showNewChat, setShowNewChat] = useState(false);
   const [showNewGroup, setShowNewGroup] = useState(false);
@@ -248,14 +253,28 @@ export default function App() {
   // WebRTC state
   const rtcRef = useRef<WebRtcCallController | null>(null);
   const [activeCallSessionId, setActiveCallSessionId] = useState<string | null>(null);
+  const [activeCallSessionDoc, setActiveCallSessionDoc] = useState<CallSession | null>(null);
+  const [callStatusNote, setCallStatusNote] = useState<string | null>(null);
+  const [callError, setCallError] = useState<string | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [callMuted, setCallMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
   const [callDurationSec, setCallDurationSec] = useState(0);
   const callTimerRef = useRef<number | null>(null);
+  const callErrorTimerRef = useRef<number | null>(null);
+  const callAttemptRef = useRef(0);
   const pendingSignUpNameRef = useRef<string | undefined>(undefined);
   const appliedAnswerRef = useRef<string | null>(null);
+
+  const showCallError = useCallback((msg: string) => {
+    setCallError(msg);
+    if (callErrorTimerRef.current) window.clearTimeout(callErrorTimerRef.current);
+    callErrorTimerRef.current = window.setTimeout(() => {
+      setCallError(null);
+      callErrorTimerRef.current = null;
+    }, 7000);
+  }, []);
 
   const uid = user?.uid || '';
   const myName = profile?.displayName || user?.displayName || 'VerdeChat User';
@@ -643,7 +662,7 @@ export default function App() {
     );
 
     const unsubCallSessions = onSnapshot(
-      query(collection(db, 'call_sessions'), where('memberUids', 'array-contains', uid), limit(10)),
+      query(collection(db, 'call_sessions'), where('memberUids', 'array-contains', uid), limit(50)),
       (snap) => {
         setCallSessions(
           snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CallSession, 'id'>) })),
@@ -838,15 +857,60 @@ export default function App() {
     unreadMsgs.slice(-5).forEach((m) => void markMessageRead(activeChat.id, m.id));
   }, [activeChat?.id, messages.length, uid, profile?.readReceipts]);
 
+  // Keep a direct live listener on the active call session so it never gets dropped by query limits.
+  useEffect(() => {
+    if (!authReady || !uid || !activeCallSessionId) {
+      return;
+    }
+    const unsub = onSnapshot(
+      doc(db, 'call_sessions', activeCallSessionId),
+      (snap) => {
+        if (!snap.exists()) return;
+        setActiveCallSessionDoc({ id: snap.id, ...(snap.data() as Omit<CallSession, 'id'>) });
+      },
+      () => {},
+    );
+    return () => unsub();
+  }, [authReady, uid, activeCallSessionId]);
+
   // Incoming/active WebRTC call session handling
   const activeCallSession = useMemo(() => {
     if (activeCallSessionId) {
-      return callSessions.find((s) => s.id === activeCallSessionId) || null;
+      const fromList = callSessions.find((s) => s.id === activeCallSessionId);
+      if (activeCallSessionDoc && activeCallSessionDoc.id === activeCallSessionId) {
+        return activeCallSessionDoc;
+      }
+      return fromList || null;
     }
-    return (
-      callSessions.find((s) => s.calleeUid === uid && s.status === 'RINGING') || null
-    );
-  }, [callSessions, activeCallSessionId, uid]);
+    if (activeCallSessionDoc) {
+      return activeCallSessionDoc;
+    }
+    const incoming = callSessions
+      .filter((s) => s.calleeUid === uid && s.status === 'RINGING')
+      .sort((a, b) => {
+        const ta = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
+        const tb = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
+        return tb - ta;
+      });
+    return incoming[0] || null;
+  }, [callSessions, activeCallSessionId, activeCallSessionDoc, uid]);
+
+  const resetCallState = useCallback(() => {
+    callAttemptRef.current += 1;
+    if (callTimerRef.current) {
+      window.clearInterval(callTimerRef.current);
+      callTimerRef.current = null;
+    }
+    rtcRef.current?.cleanup();
+    rtcRef.current = null;
+    setLocalStream(null);
+    setRemoteStream(null);
+    setActiveCallSessionId(null);
+    setActiveCallSessionDoc(null);
+    setCallStatusNote(null);
+    setCallDurationSec(0);
+    appliedAnswerRef.current = null;
+  }, []);
 
   useEffect(() => {
     if (!activeCallSession) {
@@ -866,58 +930,124 @@ export default function App() {
       void rtcRef.current?.applyAnswer(activeCallSession.answerSdp);
     }
     if (activeCallSession.status === 'CONNECTED' && !callTimerRef.current) {
+      setCallStatusNote(null);
       callTimerRef.current = window.setInterval(() => setCallDurationSec((s) => s + 1), 1000);
     }
     if (['ENDED', 'DECLINED', 'MISSED'].includes(activeCallSession.status)) {
-      rtcRef.current?.cleanup();
-      rtcRef.current = null;
-      setLocalStream(null);
-      setRemoteStream(null);
-      setActiveCallSessionId(null);
-      appliedAnswerRef.current = null;
+      resetCallState();
     }
-  }, [activeCallSession, uid]);
+  }, [activeCallSession, uid, resetCallState]);
 
   const handleStartCall = useCallback(
     async (peer: UserPublic, callType: CallType) => {
+      if (!uid) {
+        showCallError('Sign in to place a call.');
+        return;
+      }
+      if (!peer?.userId || peer.userId === uid) {
+        showCallError('Select another user to call.');
+        return;
+      }
+      setCallError(null);
+      setCallStatusNote('Requesting microphone…');
+      setCallMuted(false);
+      setCameraOff(false);
+      const pendingSessionId = makeCallSessionId();
+      setActiveCallSessionDoc({
+        id: pendingSessionId,
+        callerUid: uid,
+        callerName: myName,
+        callerPhotoUrl: profile?.photoUrl || undefined,
+        calleeUid: peer.userId,
+        calleeName: peer.displayName || 'VerdeChat User',
+        calleePhotoUrl: peer.photoUrl || undefined,
+        memberUids: [uid, peer.userId],
+        callType,
+        status: 'RINGING',
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      });
+
+      const attemptId = ++callAttemptRef.current;
+      let sessionCreated = false;
+      const ctrl = new WebRtcCallController();
+      rtcRef.current = ctrl;
       try {
-        const ctrl = new WebRtcCallController();
-        rtcRef.current = ctrl;
-        const local = await ctrl.initLocalMedia(callType);
+        const { stream: local, effectiveCallType, fellBackToAudio } =
+          await ctrl.initLocalMedia(callType);
+        if (callAttemptRef.current !== attemptId) {
+          ctrl.cleanup();
+          return;
+        }
         setLocalStream(local);
-        setCallMuted(false);
-        setCameraOff(false);
-        const sessionId = await createCallSession({
+        setCallStatusNote(
+          fellBackToAudio ? 'No camera found · switching to voice call…' : 'Connecting…',
+        );
+        const offerSdp = await ctrl.createOffer(
+          pendingSessionId,
+          [uid, peer.userId],
+          uid,
+          (remote) => {
+            setRemoteStream(new MediaStream(remote.getTracks()));
+          },
+          true,
+        );
+        if (callAttemptRef.current !== attemptId) {
+          ctrl.cleanup();
+          return;
+        }
+        await createCallSession({
+          sessionId: pendingSessionId,
           callerName: myName,
           callerPhotoUrl: profile?.photoUrl,
           callee: peer,
-          callType,
+          callType: effectiveCallType,
+          offerSdp,
         });
-        setActiveCallSessionId(sessionId);
-        const offerSdp = await ctrl.createOffer(sessionId, [uid, peer.userId], uid, (remote) => {
-          setRemoteStream(new MediaStream(remote.getTracks()));
-        });
-        await updateDoc(doc(db, 'call_sessions', sessionId), {
-          offerSdp: offerSdp.slice(0, 29000),
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        rtcRef.current?.cleanup();
-        rtcRef.current = null;
-        setLocalStream(null);
+        sessionCreated = true;
+        if (callAttemptRef.current !== attemptId) {
+          await updateCallSessionStatus(pendingSessionId, 'ENDED');
+          ctrl.cleanup();
+          return;
+        }
+        setActiveCallSessionDoc((prev) =>
+          prev && prev.id === pendingSessionId
+            ? { ...prev, callType: effectiveCallType, offerSdp }
+            : prev,
+        );
+        setActiveCallSessionId(pendingSessionId);
+        ctrl.markSessionCreated(pendingSessionId, uid);
+        setCallStatusNote(fellBackToAudio ? 'No camera found · voice call' : null);
+      } catch (err) {
+        if (sessionCreated) {
+          await updateCallSessionStatus(pendingSessionId, 'ENDED');
+        }
+        if (callAttemptRef.current === attemptId) {
+          resetCallState();
+          showCallError(describeMediaError(err));
+        } else {
+          ctrl.cleanup();
+        }
       }
     },
-    [myName, profile?.photoUrl, uid],
+    [myName, profile?.photoUrl, uid, resetCallState, showCallError],
   );
 
   const handleAcceptCall = async () => {
-    if (!activeCallSession || !activeCallSession.offerSdp) return;
+    if (!activeCallSession) return;
+    if (!activeCallSession.offerSdp) {
+      showCallError('Call is still connecting. Please try again in a moment.');
+      return;
+    }
+    setCallError(null);
+    setCallStatusNote('Connecting…');
     try {
       const ctrl = new WebRtcCallController();
       rtcRef.current = ctrl;
-      const local = await ctrl.initLocalMedia(activeCallSession.callType);
+      const { stream: local } = await ctrl.initLocalMedia(activeCallSession.callType);
       setLocalStream(local);
       setActiveCallSessionId(activeCallSession.id);
+      setActiveCallSessionDoc(activeCallSession);
       await ctrl.answerOffer(
         activeCallSession.id,
         activeCallSession.memberUids,
@@ -925,30 +1055,40 @@ export default function App() {
         activeCallSession.offerSdp,
         (remote) => setRemoteStream(new MediaStream(remote.getTracks())),
       );
-    } catch {
-      await updateCallSessionStatus(activeCallSession.id, 'DECLINED');
+      setCallStatusNote(null);
+    } catch (err) {
+      showCallError(describeMediaError(err));
+      setCallStatusNote(null);
+      if (activeCallSession.id) {
+        await updateCallSessionStatus(activeCallSession.id, 'DECLINED');
+      }
+      resetCallState();
     }
   };
 
   const handleEndCall = async (status: 'ENDED' | 'DECLINED') => {
-    if (activeCallSession) {
-      await updateCallSessionStatus(activeCallSession.id, status);
-      const isCaller = activeCallSession.callerUid === uid;
-      await logCall({
-        peerUid: isCaller ? activeCallSession.calleeUid : activeCallSession.callerUid,
-        peerName: isCaller ? activeCallSession.calleeName : activeCallSession.callerName,
-        peerPhotoUrl: isCaller ? activeCallSession.calleePhotoUrl : activeCallSession.callerPhotoUrl,
-        callType: activeCallSession.callType,
-        direction: status === 'DECLINED' ? 'MISSED' : isCaller ? 'OUTGOING' : 'INCOMING',
-        durationSeconds: callDurationSec,
-      });
+    const endingSession = activeCallSession;
+    const endedDuration = callDurationSec;
+    const shouldPersist = Boolean(endingSession && activeCallSessionId === endingSession.id) ||
+      Boolean(endingSession && endingSession.calleeUid === uid && status === 'DECLINED');
+    try {
+      if (endingSession && shouldPersist) {
+        await updateCallSessionStatus(endingSession.id, status);
+        const isCaller = endingSession.callerUid === uid;
+        await logCall({
+          peerUid: isCaller ? endingSession.calleeUid : endingSession.callerUid,
+          peerName: isCaller ? endingSession.calleeName : endingSession.callerName,
+          peerPhotoUrl: isCaller ? endingSession.calleePhotoUrl : endingSession.callerPhotoUrl,
+          callType: endingSession.callType,
+          direction: status === 'DECLINED' ? 'MISSED' : isCaller ? 'OUTGOING' : 'INCOMING',
+          durationSeconds: endedDuration,
+        });
+      }
+    } catch {
+      // Always finish closing the call overlay even if logging fails
+    } finally {
+      resetCallState();
     }
-    rtcRef.current?.cleanup();
-    rtcRef.current = null;
-    setLocalStream(null);
-    setRemoteStream(null);
-    setActiveCallSessionId(null);
-    appliedAnswerRef.current = null;
   };
 
   const unreadChatsCount = useMemo(
@@ -1049,8 +1189,22 @@ export default function App() {
   const handleStartCallForActiveChat = (callType: CallType) => {
     if (!activeChat) return;
     const peerUid = activeChat.memberUids.find((u) => u !== uid);
-    const peer = publicUsers.find((u) => u.userId === peerUid);
-    if (peer) void handleStartCall(peer, callType);
+    if (!peerUid) {
+      showCallError('Cannot call this conversation.');
+      return;
+    }
+    const peer: UserPublic = directoryUsers.find((u) => u.userId === peerUid) || {
+      id: peerUid,
+      userId: peerUid,
+      displayName: activeChat.memberNames?.[peerUid] || resolveChatDisplayName(activeChat, uid) || 'VerdeChat User',
+      about: '',
+      photoUrl: activeChat.avatarUrl || undefined,
+      discoverable: true,
+      online: false,
+      createdAt: activeChat.createdAt ?? null,
+      updatedAt: activeChat.updatedAt ?? null,
+    };
+    void handleStartCall(peer, callType);
   };
 
   return (
@@ -1501,7 +1655,7 @@ export default function App() {
           <div key="calls" className="vc-tab-in flex h-full w-full min-w-0">
             <CallsView
               callLogs={callLogs}
-              publicUsers={publicUsers}
+              publicUsers={directoryUsers}
               myUid={uid}
               onStartCall={(peer, callType) => void handleStartCall(peer, callType)}
             />
@@ -1741,6 +1895,8 @@ export default function App() {
           onOpenThemeStudio={() => setShowThemeStudio(true)}
           onOpenStarred={() => setShowStarred(true)}
           onOpenLockSettings={() => setShowLockSettings(true)}
+          onOpenFeedback={() => setShowFeedback(true)}
+          isAdmin={isCurrentUserAdmin()}
           onSetupAppLockPin={() => setShowPinSetup(true)}
           onRemoveAppLockPin={() => {
             setAppLockPinHash(null);
@@ -1755,6 +1911,13 @@ export default function App() {
             setShowSettings(false);
           }}
           onClose={() => setShowSettings(false)}
+        />
+      )}
+      {showFeedback && (
+        <FeedbackModal
+          myUid={uid}
+          myName={myName}
+          onClose={() => setShowFeedback(false)}
         />
       )}
       {showStarred && (
@@ -1828,7 +1991,8 @@ export default function App() {
           muted={callMuted}
           cameraOff={cameraOff}
           durationSec={callDurationSec}
-          onAccept={handleAcceptCall}
+          statusNote={callStatusNote}
+          onAccept={() => void handleAcceptCall()}
           onDecline={() => void handleEndCall('DECLINED')}
           onHangup={() => void handleEndCall('ENDED')}
           onToggleMute={() => {
@@ -1842,6 +2006,23 @@ export default function App() {
             rtcRef.current?.setCameraEnabled(!next);
           }}
         />
+      )}
+      {callError && (
+        <div
+          role="alert"
+          className="vc-slide-down fixed left-1/2 top-4 z-[120] flex max-w-[92vw] sm:max-w-md -translate-x-1/2 items-center gap-2.5 rounded-xl border border-red-500/30 bg-[#111B21]/95 px-4 py-2.5 text-xs font-medium text-white shadow-xl backdrop-blur-xs"
+        >
+          <span className="h-2 w-2 shrink-0 rounded-full bg-red-500" aria-hidden="true" />
+          <span className="flex-1 leading-snug">{callError}</span>
+          <button
+            type="button"
+            onClick={() => setCallError(null)}
+            className="rounded-md p-1 text-white/70 hover:bg-white/10 hover:text-white"
+            aria-label="Dismiss call error"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       )}
       {photoViewerState && photoViewerState.items.length > 0 && (
         <PhotoViewerModal

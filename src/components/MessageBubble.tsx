@@ -14,6 +14,9 @@ import {
   Maximize2,
   Pause,
   Pencil,
+  PhoneIncoming,
+  PhoneMissed,
+  PhoneOutgoing,
   Pin,
   Play,
   Receipt,
@@ -22,6 +25,7 @@ import {
   Sparkles,
   Star,
   Trash2,
+  Video,
   X,
 } from 'lucide-react';
 import { downloadChunkedMediaAndPurgeIfDelivered } from '../lib/firestore';
@@ -52,6 +56,7 @@ interface MessageBubbleProps {
   onDeleteForEveryone: (msg: ChatMessage) => void;
   onPlayEffect?: (effect: string) => void;
   onOpenPhoto?: (item: PhotoViewerItem) => void;
+  onCallBack?: (callType: 'VOICE' | 'VIDEO') => void;
   favoriteStickerUrls?: Set<string>;
   onToggleFavoriteSticker?: (url: string, title: string, makeFavorite: boolean) => void;
 }
@@ -75,6 +80,7 @@ export function MessageBubble({
   onDeleteForEveryone,
   onPlayEffect,
   onOpenPhoto,
+  onCallBack,
   favoriteStickerUrls,
   onToggleFavoriteSticker,
 }: MessageBubbleProps) {
@@ -84,6 +90,7 @@ export function MessageBubble({
   const [revealed, setRevealed] = useState(false);
   const [secretLeft, setSecretLeft] = useState(10);
   const [playing, setPlaying] = useState(false);
+  const [audioSpeed, setAudioSpeed] = useState<1 | 1.5 | 2>(1);
   const [copied, setCopied] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const isChunked = (message.mediaChunkCount || 0) > 0;
@@ -176,6 +183,24 @@ export function MessageBubble({
   const othersRead = (message.readBy || []).some((u) => u !== myUid);
   const allRead = chat.memberUids.filter((u) => u !== myUid).every((u) => (message.readBy || []).includes(u));
   const showBlueTicks = isMe && readReceiptsEnabled && (othersRead || allRead) && chat.memberUids.length > 1;
+  const hasUrlInText = Boolean(
+    message.text &&
+      message.messageType !== 'CALL' &&
+      message.messageType !== 'STICKER' &&
+      message.messageType !== 'GIF' &&
+      message.messageType !== 'DOCUMENT' &&
+      message.messageType !== 'SPLIT_BILL' &&
+      extractFirstUrl(message.text),
+  );
+  const showInlineForwardButton =
+    !message.deletedForEveryone &&
+    !message.burnAfterRead &&
+    message.messageType !== 'CALL' &&
+    (isMediaMsg ||
+      message.messageType === 'STICKER' ||
+      message.messageType === 'LOCATION' ||
+      Boolean(message.forwarded) ||
+      hasUrlInText);
 
   const toggleAudio = () => {
     const el = audioRef.current;
@@ -214,7 +239,10 @@ export function MessageBubble({
       icon: <Reply className="h-4 w-4" />,
       onClick: () => onReply(message),
     },
-    ...(message.text && !message.deletedForEveryone && !isFramelessSticker
+    ...(message.text &&
+    !message.deletedForEveryone &&
+    !isFramelessSticker &&
+    message.messageType !== 'GIF'
       ? [
           {
             id: 'copy',
@@ -306,11 +334,22 @@ export function MessageBubble({
 
   return (
     <div
-      className={`group relative flex w-full ${isMe ? 'justify-end' : 'justify-start'} mb-1`}
+      className={`group relative flex w-full items-center gap-1.5 ${isMe ? 'justify-end' : 'justify-start'} mb-1`}
       onMouseLeave={() => {
         setReactOpen(false);
       }}
     >
+      {showInlineForwardButton && isMe && (
+        <button
+          type="button"
+          onClick={() => onForward(message)}
+          className="vc-press flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-black/10 dark:bg-white/10 text-[#54656F] dark:text-[#AEBAC1] opacity-70 transition-opacity hover:opacity-100 hover:bg-black/15 dark:hover:bg-white/20"
+          title="Forward"
+          aria-label="Forward message"
+        >
+          <Forward className="h-3.5 w-3.5" />
+        </button>
+      )}
       <div
         className={`relative max-w-[82%] sm:max-w-[68%] ${reactionEntries.length > 0 ? 'mb-3' : ''} ${
           isFramelessSticker ? '' : isMe ? 'vc-bubble-in-me' : 'vc-bubble-in-other'
@@ -515,7 +554,7 @@ export function MessageBubble({
                         id: message.id,
                         url: resolvedUrl,
                         kind: message.messageType === 'GIF' ? 'GIF' : 'IMAGE',
-                        caption: message.text || undefined,
+                        caption: message.messageType === 'GIF' ? undefined : message.text || undefined,
                         senderName: isMe ? 'You' : message.senderName,
                         timestamp: formatTimeShort(message.createdAt),
                         fileName: message.mediaFileName || undefined,
@@ -661,69 +700,116 @@ export function MessageBubble({
                   </div>
                 ))}
 
-              {message.messageType === 'AUDIO' && (
-                <div className="flex min-w-[220px] items-center gap-2.5 py-1">
-                  {resolvedUrl && (
-                    <audio
-                      ref={audioRef}
-                      src={resolvedUrl}
-                      onEnded={() => setPlaying(false)}
-                      className="hidden"
-                    />
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!resolvedUrl && isChunked && !message.mediaPurged) {
-                        void handleDownloadChunked();
-                        return;
-                      }
-                      toggleAudio();
-                    }}
-                    disabled={!resolvedUrl && (!isChunked || Boolean(message.mediaPurged))}
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-40"
-                    style={{ backgroundColor: 'var(--vc-accent)' }}
-                    aria-label={
-                      !resolvedUrl && isChunked && !message.mediaPurged
-                        ? 'Download audio'
-                        : playing
-                          ? 'Pause voice note'
-                          : 'Play voice note'
-                    }
-                  >
-                    {downloadingMedia ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : !resolvedUrl && isChunked && !message.mediaPurged ? (
-                      <Download className="h-4 w-4" />
-                    ) : playing ? (
-                      <Pause className="h-4 w-4" />
-                    ) : (
-                      <Play className="h-4 w-4 ml-0.5" />
+              {message.messageType === 'AUDIO' && (() => {
+                const isUploadedAudioFile =
+                  Boolean(message.mediaFileName) &&
+                  (message.text || '').toLowerCase() !== 'voice message';
+                const cycleSpeed = () => {
+                  const next: 1 | 1.5 | 2 = audioSpeed === 1 ? 1.5 : audioSpeed === 1.5 ? 2 : 1;
+                  setAudioSpeed(next);
+                  if (audioRef.current) audioRef.current.playbackRate = next;
+                };
+                return (
+                  <div className="flex min-w-[235px] items-center gap-2.5 py-1">
+                    {resolvedUrl && (
+                      <audio
+                        ref={audioRef}
+                        src={resolvedUrl}
+                        onLoadedMetadata={() => {
+                          if (audioRef.current) audioRef.current.playbackRate = audioSpeed;
+                        }}
+                        onEnded={() => setPlaying(false)}
+                        className="hidden"
+                      />
                     )}
-                  </button>
-                  <div className="flex flex-1 flex-col gap-1">
-                    <div className="flex h-6 items-center gap-[2px]">
-                      {(message.waveform && message.waveform.length > 0
-                        ? message.waveform
-                        : [12, 24, 18, 30, 14, 22, 28, 16, 26, 20, 12, 24, 18, 22, 16, 14]
-                      )
-                        .slice(0, 28)
-                        .map((amp, i) => (
-                          <span
-                            key={i}
-                            className="w-[3px] rounded-full bg-[#667781]/50 dark:bg-[#8696A0]/60"
-                            style={{ height: `${Math.max(4, Math.min(24, Number(amp)))}px` }}
-                          />
-                        ))}
+                    <div className="flex flex-col items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!resolvedUrl && isChunked && !message.mediaPurged) {
+                            void handleDownloadChunked();
+                            return;
+                          }
+                          if (audioRef.current) audioRef.current.playbackRate = audioSpeed;
+                          toggleAudio();
+                        }}
+                        disabled={!resolvedUrl && (!isChunked || Boolean(message.mediaPurged))}
+                        className="flex h-10 w-10 items-center justify-center rounded-full text-white disabled:opacity-40"
+                        style={{ backgroundColor: isUploadedAudioFile ? '#F97316' : 'var(--vc-accent)' }}
+                        aria-label={
+                          !resolvedUrl && isChunked && !message.mediaPurged
+                            ? 'Download audio'
+                            : playing
+                              ? 'Pause audio'
+                              : 'Play audio'
+                        }
+                      >
+                        {downloadingMedia ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : !resolvedUrl && isChunked && !message.mediaPurged ? (
+                          <Download className="h-4 w-4" />
+                        ) : playing ? (
+                          <Pause className="h-4 w-4" />
+                        ) : (
+                          <Play className="h-4 w-4 ml-0.5" />
+                        )}
+                      </button>
+                      {isUploadedAudioFile && (
+                        <span className="font-mono-tabular text-[9.5px] text-[#667781] dark:text-[#8696A0]">
+                          {formatDuration(message.mediaDurationSec || 0)}
+                        </span>
+                      )}
                     </div>
-                    <span className="font-mono-tabular text-[11px] text-[#667781] dark:text-[#8696A0]">
-                      {downloadingMedia
-                        ? `${Math.round(downloadProgress * 100)}%`
-                        : formatDuration(message.mediaDurationSec || 0)}
-                    </span>
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <div className="flex h-6 items-center gap-[2px]">
+                        {(message.waveform && message.waveform.length > 0
+                          ? message.waveform
+                          : [12, 24, 18, 30, 14, 22, 28, 16, 26, 20, 12, 24, 18, 22, 16, 14]
+                        )
+                          .slice(0, 28)
+                          .map((amp, i) => (
+                            <span
+                              key={i}
+                              className="w-[3px] rounded-full bg-[#667781]/50 dark:bg-[#8696A0]/60"
+                              style={{ height: `${Math.max(4, Math.min(24, Number(amp)))}px` }}
+                            />
+                          ))}
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-mono-tabular text-[11px] text-[#667781] dark:text-[#8696A0]">
+                          {downloadingMedia
+                            ? `${Math.round(downloadProgress * 100)}%`
+                            : isUploadedAudioFile
+                              ? message.mediaFileName
+                              : formatDuration(message.mediaDurationSec || 0)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={cycleSpeed}
+                          className="vc-press shrink-0 rounded-md px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold transition-colors"
+                          style={{
+                            backgroundColor: playing
+                              ? isUploadedAudioFile
+                                ? '#F97316'
+                                : 'var(--vc-accent)'
+                              : isUploadedAudioFile
+                                ? 'rgba(249, 115, 22, 0.16)'
+                                : 'rgba(0, 168, 132, 0.14)',
+                            color: playing
+                              ? '#FFFFFF'
+                              : isUploadedAudioFile
+                                ? '#F97316'
+                                : 'var(--vc-accent)',
+                          }}
+                          title="Change playback speed"
+                        >
+                          {audioSpeed}x
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {message.messageType === 'POLL' && (
                 <div className="min-w-[230px] space-y-2 py-0.5">
@@ -877,11 +963,84 @@ export function MessageBubble({
                 </div>
               )}
 
+              {message.messageType === 'CALL' && (() => {
+                const callType: 'VOICE' | 'VIDEO' =
+                  message.mediaMimeType === 'VIDEO' ? 'VIDEO' : 'VOICE';
+                const direction = message.mediaFileName || '';
+                const isMissed =
+                  direction === 'MISSED' ||
+                  (message.text || '').toLowerCase().includes('missed');
+                const durationSec = Math.max(0, Number(message.mediaDurationSec || 0));
+                const mins = Math.floor(durationSec / 60);
+                const secs = durationSec % 60;
+                const durationLabel =
+                  durationSec > 0
+                    ? mins >= 2 && secs === 0
+                      ? `${mins} mins`
+                      : mins === 1 && secs === 0
+                        ? '1 min'
+                        : mins > 0
+                          ? `${mins} min ${secs} sec`
+                          : `${secs} sec`
+                    : '';
+                const title = isMissed
+                  ? callType === 'VIDEO'
+                    ? 'Missed video call'
+                    : 'Missed voice call'
+                  : callType === 'VIDEO'
+                    ? 'Video call'
+                    : 'Voice call';
+                const subtitle = durationLabel
+                  ? durationLabel
+                  : isMissed
+                    ? 'No answer'
+                    : (message.text || '').toLowerCase().includes('no answer')
+                      ? 'No answer'
+                      : 'Tap to call back';
+                const CallIcon = isMissed
+                  ? PhoneMissed
+                  : callType === 'VIDEO'
+                    ? Video
+                    : isMe
+                      ? PhoneOutgoing
+                      : PhoneIncoming;
+
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onCallBack?.(callType)}
+                    disabled={!onCallBack}
+                    className="flex min-w-[215px] items-center gap-3 rounded-lg bg-black/5 dark:bg-black/25 px-3 py-2.5 text-left transition-colors hover:bg-black/10 dark:hover:bg-black/35 disabled:cursor-default"
+                  >
+                    <span
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white"
+                      style={{ backgroundColor: isMissed ? '#E53935' : 'var(--vc-accent)' }}
+                    >
+                      <CallIcon className="h-[18px] w-[18px]" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span
+                        className={`block truncate text-[13.5px] font-semibold ${
+                          isMissed ? 'text-[#E53935]' : ''
+                        }`}
+                      >
+                        {title}
+                      </span>
+                      <span className="block truncate text-[11.5px] text-[#667781] dark:text-[#8696A0]">
+                        {subtitle}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })()}
+
               {message.text &&
                 !isFramelessSticker &&
                 message.messageType !== 'STICKER' &&
+                message.messageType !== 'GIF' &&
                 message.messageType !== 'DOCUMENT' &&
-                message.messageType !== 'SPLIT_BILL' && (() => {
+                message.messageType !== 'SPLIT_BILL' &&
+                message.messageType !== 'CALL' && (() => {
                   const firstUrl = extractFirstUrl(message.text);
                   return (
                     <>
@@ -948,6 +1107,18 @@ export function MessageBubble({
         )}
       </div>
 
+      {showInlineForwardButton && !isMe && (
+        <button
+          type="button"
+          onClick={() => onForward(message)}
+          className="vc-press flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-black/10 dark:bg-white/10 text-[#54656F] dark:text-[#AEBAC1] opacity-70 transition-opacity hover:opacity-100 hover:bg-black/15 dark:hover:bg-white/20"
+          title="Forward"
+          aria-label="Forward message"
+        >
+          <Forward className="h-3.5 w-3.5" />
+        </button>
+      )}
+
       {contextMenuPos && (
         <ContextMenu
           x={contextMenuPos.x}
@@ -1001,6 +1172,12 @@ export function MessageBubble({
                   {(message.readBy || []).length} / {Math.max(1, chat.memberUids.length)}
                 </span>
               </div>
+              {message.messageType === 'CALL' && (
+                <div className="flex justify-between">
+                  <span>Type</span>
+                  <span className="font-medium text-[#111B21] dark:text-[#E9EDEF]">Call</span>
+                </div>
+              )}
               {message.edited && (
                 <div className="flex justify-between">
                   <span>Status</span>

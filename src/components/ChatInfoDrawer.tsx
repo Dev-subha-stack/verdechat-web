@@ -125,7 +125,7 @@ export function ChatInfoDrawer({
       id: m.id,
       url,
       kind: m.messageType as 'IMAGE' | 'GIF' | 'VIDEO',
-      caption: m.text || undefined,
+      caption: m.messageType === 'GIF' ? undefined : m.text || undefined,
       senderName: m.senderId === myUid ? 'You' : m.senderName,
       timestamp: formatTimeShort(m.createdAt),
       fileName: m.mediaFileName || undefined,

@@ -8,8 +8,8 @@
   --vc-accent-deep: #075E54;
   --vc-outgoing-bg: #DCF8C6;
   --vc-outgoing-text: #111B21;
-  --vc-chip-bg: #DCF8C6;
-  --vc-chip-text: #008069;
+  --vc-chip-bg: #D8FDD2;
+  --vc-chip-text: #0E4B2E;
   --vc-chat-bg: #ECE5DD;
   --vc-read-blue: #34B7F1;
   --vc-link-blue: #34B7F1;
@@ -24,8 +24,8 @@
 .dark {
   --vc-outgoing-bg: #005C4B;
   --vc-outgoing-text: #E9EDEF;
-  --vc-chip-bg: #0A332C;
-  --vc-chip-text: #25D366;
+  --vc-chip-bg: #103529;
+  --vc-chip-text: #D9FDD3;
   --vc-chat-bg: #0B141A;
   --vc-read-blue: #34B7F1;
   --vc-link-blue: #34B7F1;

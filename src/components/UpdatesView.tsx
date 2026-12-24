@@ -20,10 +20,16 @@ import {
   Radio,
   SendHorizontal,
   Trash2,
+  Type,
   X,
 } from 'lucide-react';
 import { db } from '../firebase';
-import { blobToDataUrl, compressImageToDataUrl, formatRelativeTime } from '../lib/media';
+import {
+  blobToDataUrl,
+  compressImageToDataUrl,
+  formatRelativeTime,
+  formatStatusTime,
+} from '../lib/media';
 import type { AudienceMode, Channel, ChannelPost, StatusType, StatusUpdate, UserPublic } from '../types';
 import {
   argbHexToCss,
@@ -167,6 +173,7 @@ export function UpdatesView({
   const [songPlaying, setSongPlaying] = useState(false);
   const songAudioRef = useRef<HTMLAudioElement | null>(null);
 
+  const [showAddStatusSheet, setShowAddStatusSheet] = useState(false);
   const [showStatusComposer, setShowStatusComposer] = useState(false);
   const [statusText, setStatusText] = useState('');
   const [statusColor, setStatusColor] = useState(STATUS_COLORS[0].hex);
@@ -619,7 +626,7 @@ export function UpdatesView({
         </p>
         <p className="text-xs text-[#667781] dark:text-[#8696A0]">
           {group.items.length > 1 ? `${group.items.length} updates · ` : ''}
-          {formatRelativeTime(group.latest.createdAt)}
+          {formatStatusTime(group.latest.createdAt)}
           {formatStatusTimeRemaining(group.latest, nowMs)
             ? ` · ${formatStatusTimeRemaining(group.latest, nowMs)}`
             : ''}
@@ -641,7 +648,7 @@ export function UpdatesView({
           <h2 className="font-display text-xl font-bold tracking-tight">Updates</h2>
           <button
             type="button"
-            onClick={() => setShowStatusComposer(true)}
+            onClick={() => setShowAddStatusSheet(true)}
             className="vc-press inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap"
             style={{ backgroundColor: 'var(--vc-accent)' }}
           >
@@ -661,7 +668,7 @@ export function UpdatesView({
               <button
                 type="button"
                 onClick={() =>
-                  myGroup ? openGroupViewer(myGroup) : setShowStatusComposer(true)
+                  myGroup ? openGroupViewer(myGroup) : setShowAddStatusSheet(true)
                 }
                 className="vc-row-press flex min-w-0 flex-1 items-center gap-3 rounded-lg px-1 py-2 text-left hover:bg-[#F5F6F6] dark:hover:bg-[#202C33]/60"
               >
@@ -692,10 +699,8 @@ export function UpdatesView({
                   </p>
                   <p className="text-xs text-[#667781] dark:text-[#8696A0]">
                     {myGroup
-                      ? `${myGroup.items.length} active · ${formatRelativeTime(myGroup.latest.createdAt)}${
-                          formatStatusTimeRemaining(myGroup.latest, nowMs)
-                            ? ` · ${formatStatusTimeRemaining(myGroup.latest, nowMs)}`
-                            : ''
+                      ? `${formatStatusTime(myGroup.latest.createdAt)}${
+                          myGroup.items.length > 1 ? ` · ${myGroup.items.length} updates` : ''
                         }`
                       : 'Tap to add status update'}
                   </p>
@@ -704,7 +709,7 @@ export function UpdatesView({
               {myGroup && (
                 <button
                   type="button"
-                  onClick={() => setShowStatusComposer(true)}
+                  onClick={() => setShowAddStatusSheet(true)}
                   className="vc-press flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#F0F2F5] dark:bg-[#202C33] text-[#111B21] dark:text-[#E9EDEF] hover:opacity-85"
                   title="Add another status"
                   aria-label="Add another status"
@@ -914,7 +919,7 @@ export function UpdatesView({
               </div>
               <button
                 type="button"
-                onClick={() => setShowStatusComposer(true)}
+                onClick={() => setShowAddStatusSheet(true)}
                 className="vc-press inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white shadow-xs"
                 style={{ backgroundColor: 'var(--vc-accent)' }}
               >
@@ -926,7 +931,7 @@ export function UpdatesView({
               {/* Create Status Card */}
               <button
                 type="button"
-                onClick={() => setShowStatusComposer(true)}
+                onClick={() => setShowAddStatusSheet(true)}
                 className="vc-card-hover group relative flex h-56 flex-col items-center justify-center gap-3 overflow-hidden rounded-2xl border-2 border-dashed border-[#D1D7DB] dark:border-[#2A3942] bg-white dark:bg-[#111B21] p-4 text-center hover:border-[var(--vc-accent)]"
               >
                 <div className="relative">
@@ -1000,7 +1005,7 @@ export function UpdatesView({
                         {isMine ? 'My status' : group.authorName}
                       </p>
                       <p className="text-[10.5px] text-white/80">
-                        {formatRelativeTime(st.createdAt)}
+                        {formatStatusTime(st.createdAt)}
                         {formatStatusTimeRemaining(st, nowMs)
                           ? ` · ${formatStatusTimeRemaining(st, nowMs)}`
                           : ''}
@@ -1013,6 +1018,61 @@ export function UpdatesView({
           </div>
         )}
       </div>
+
+      {/* Add Status Quick Action Sheet */}
+      {showAddStatusSheet && (
+        <ModalShell title="Add status" onClose={() => setShowAddStatusSheet(false)} maxWidth="max-w-sm">
+          <div className="grid grid-cols-3 gap-3 py-2">
+            <button
+              type="button"
+              onClick={() => {
+                setShowAddStatusSheet(false);
+                setShowStatusComposer(true);
+              }}
+              className="vc-press flex flex-col items-center gap-2 rounded-2xl bg-[#F0F2F5] dark:bg-[#202C33] p-4 hover:opacity-90"
+            >
+              <span
+                className="flex h-11 w-11 items-center justify-center rounded-full text-white"
+                style={{ backgroundColor: 'var(--vc-accent)' }}
+              >
+                <Type className="h-5 w-5" />
+              </span>
+              <span className="text-xs font-semibold">Text</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowAddStatusSheet(false);
+                setShowStatusComposer(true);
+                window.setTimeout(() => statusFileRef.current?.click(), 80);
+              }}
+              className="vc-press flex flex-col items-center gap-2 rounded-2xl bg-[#F0F2F5] dark:bg-[#202C33] p-4 hover:opacity-90"
+            >
+              <span className="flex h-11 w-11 items-center justify-center rounded-full bg-indigo-500 text-white">
+                <ImageIcon className="h-5 w-5" />
+              </span>
+              <span className="text-xs font-semibold">Photo / GIF</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowAddStatusSheet(false);
+                setShowStatusComposer(true);
+                window.setTimeout(() => statusSongRef.current?.click(), 80);
+              }}
+              className="vc-press flex flex-col items-center gap-2 rounded-2xl bg-[#F0F2F5] dark:bg-[#202C33] p-4 hover:opacity-90"
+            >
+              <span className="flex h-11 w-11 items-center justify-center rounded-full bg-rose-500 text-white">
+                <Music className="h-5 w-5" />
+              </span>
+              <span className="text-xs font-semibold">Music</span>
+            </button>
+          </div>
+          <p className="mt-2 text-center text-[11px] text-[#667781] dark:text-[#8696A0]">
+            Status updates disappear after 24 hours.
+          </p>
+        </ModalShell>
+      )}
 
       {/* Status Composer Modal */}
       {showStatusComposer && (
@@ -1348,7 +1408,7 @@ export function UpdatesView({
                       )}
                     </p>
                     <p className="text-xs text-white/80">
-                      {formatRelativeTime(liveViewerStatus.createdAt)}
+                      {formatStatusTime(liveViewerStatus.createdAt)}
                       {formatStatusTimeRemaining(liveViewerStatus, nowMs)
                         ? ` · ${formatStatusTimeRemaining(liveViewerStatus, nowMs)}`
                         : ''}

@@ -140,6 +140,80 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+export function formatStatusTime(ts?: Timestamp | null): string {
+  if (!ts) return 'Just now';
+  const date = ts.toDate();
+  const diffMs = Math.max(0, Date.now() - date.getTime());
+  const minutes = Math.floor(diffMs / 60_000);
+  if (diffMs < 60_000) return 'Just now';
+  if (minutes === 1) return '1 minute ago';
+  if (minutes < 60) return `${minutes} minutes ago`;
+  const now = new Date();
+  const sameDay =
+    now.getFullYear() === date.getFullYear() &&
+    now.getMonth() === date.getMonth() &&
+    now.getDate() === date.getDate();
+  const formattedTime = date
+    .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    .toLowerCase();
+  return sameDay ? formattedTime : `Yesterday, ${formattedTime}`;
+}
+
+export async function compressImageBlobForUpload(
+  file: Blob,
+  isHd: boolean,
+  fileName = 'photo.jpg',
+): Promise<{ blob: Blob; mimeType: string; fileName: string; compressed: boolean }> {
+  const mime = (file.type || 'image/jpeg').toLowerCase();
+  if (mime === 'image/gif') {
+    return { blob: file, mimeType: 'image/gif', fileName: fileName || 'image.gif', compressed: false };
+  }
+  const maxDim = isHd ? 3840 : 1600;
+  const quality = isHd ? 0.92 : 0.78;
+  const softByteCap = isHd ? 3_500_000 : 420_000;
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('Could not decode image file'));
+      image.src = objectUrl;
+    });
+    const srcW = img.naturalWidth || img.width;
+    const srcH = img.naturalHeight || img.height;
+    if (srcW <= 0 || srcH <= 0) {
+      return { blob: file, mimeType: mime, fileName, compressed: false };
+    }
+    if (Math.max(srcW, srcH) <= maxDim && file.size <= softByteCap) {
+      return { blob: file, mimeType: mime, fileName, compressed: false };
+    }
+    const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+    const width = Math.max(1, Math.round(srcW * scale));
+    const height = Math.max(1, Math.round(srcH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return { blob: file, mimeType: mime, fileName, compressed: false };
+    }
+    ctx.drawImage(img, 0, 0, width, height);
+    const outBlob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', quality),
+    );
+    if (outBlob && outBlob.size > 0 && outBlob.size < file.size) {
+      const jpgName = fileName.replace(/\.[^.]+$/, '') + '.jpg';
+      return { blob: outBlob, mimeType: 'image/jpeg', fileName: jpgName, compressed: true };
+    }
+    return { blob: file, mimeType: mime, fileName, compressed: false };
+  } catch {
+    return { blob: file, mimeType: mime, fileName, compressed: false };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export function isSameDay(a?: Timestamp | null, b?: Timestamp | null): boolean {
   if (!a || !b) return false;
   const da = a.toDate();

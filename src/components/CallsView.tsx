@@ -40,7 +40,17 @@ export function CallsView({ callLogs, publicUsers, myUid, onStartCall }: CallsVi
             </p>
           ) : (
             callLogs.map((log, idx) => {
-              const peer = publicUsers.find((u) => u.userId === log.peerUid);
+              const peer: UserPublic = publicUsers.find((u) => u.userId === log.peerUid) || {
+                id: log.peerUid,
+                userId: log.peerUid,
+                displayName: log.peerName || 'VerdeChat User',
+                about: '',
+                photoUrl: log.peerPhotoUrl || undefined,
+                discoverable: true,
+                online: false,
+                createdAt: log.createdAt ?? null,
+                updatedAt: log.createdAt ?? null,
+              };
               return (
                 <div
                   key={log.id}
@@ -75,21 +85,20 @@ export function CallsView({ callLogs, publicUsers, myUid, onStartCall }: CallsVi
                       )}
                     </p>
                   </div>
-                  {peer && (
-                    <button
-                      type="button"
-                      onClick={() => onStartCall(peer, log.callType)}
-                      className="vc-press flex h-9 w-9 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/5"
-                      style={{ color: 'var(--vc-accent)' }}
-                      title={`Call ${peer.displayName}`}
-                    >
-                      {log.callType === 'VIDEO' ? (
-                        <Video className="h-4 w-4" />
-                      ) : (
-                        <Phone className="h-4 w-4" />
-                      )}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => onStartCall(peer, log.callType)}
+                    className="vc-press flex h-9 w-9 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/5"
+                    style={{ color: 'var(--vc-accent)' }}
+                    title={`Call ${peer.displayName}`}
+                    aria-label={`Call ${peer.displayName}`}
+                  >
+                    {log.callType === 'VIDEO' ? (
+                      <Video className="h-4 w-4" />
+                    ) : (
+                      <Phone className="h-4 w-4" />
+                    )}
+                  </button>
                 </div>
               );
             })
@@ -158,6 +167,7 @@ interface ActiveCallOverlayProps {
   muted: boolean;
   cameraOff: boolean;
   durationSec: number;
+  statusNote?: string | null;
   onAccept: () => void;
   onDecline: () => void;
   onHangup: () => void;
@@ -173,6 +183,7 @@ export function ActiveCallOverlay({
   muted,
   cameraOff,
   durationSec,
+  statusNote,
   onAccept,
   onDecline,
   onHangup,
@@ -184,16 +195,26 @@ export function ActiveCallOverlay({
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const isIncomingRinging = session.calleeUid === myUid && session.status === 'RINGING';
+  const waitingForOffer = isIncomingRinging && !session.offerSdp;
   const peerName = session.callerUid === myUid ? session.calleeName : session.callerName;
   const peerPhoto = session.callerUid === myUid ? session.calleePhotoUrl : session.callerPhotoUrl;
 
   useEffect(() => {
-    if (localVideoRef.current && localStream) localVideoRef.current.srcObject = localStream;
+    if (localVideoRef.current && localStream) {
+      localVideoRef.current.srcObject = localStream;
+      void localVideoRef.current.play().catch(() => {});
+    }
   }, [localStream]);
 
   useEffect(() => {
-    if (remoteVideoRef.current && remoteStream) remoteVideoRef.current.srcObject = remoteStream;
-    if (remoteAudioRef.current && remoteStream) remoteAudioRef.current.srcObject = remoteStream;
+    if (remoteVideoRef.current && remoteStream) {
+      remoteVideoRef.current.srcObject = remoteStream;
+      void remoteVideoRef.current.play().catch(() => {});
+    }
+    if (remoteAudioRef.current && remoteStream) {
+      remoteAudioRef.current.srcObject = remoteStream;
+      void remoteAudioRef.current.play().catch(() => {});
+    }
   }, [remoteStream]);
 
   return (
@@ -215,11 +236,15 @@ export function ActiveCallOverlay({
         </p>
         <h3 className="mt-1 font-display text-2xl font-bold">{peerName}</h3>
         <p className="mt-1 font-mono-tabular text-sm text-white/75">
-          {session.status === 'CONNECTED'
-            ? formatDuration(durationSec)
-            : isIncomingRinging
-              ? 'Incoming call…'
-              : 'Calling…'}
+          {statusNote
+            ? statusNote
+            : session.status === 'CONNECTED'
+              ? formatDuration(durationSec)
+              : isIncomingRinging
+                ? waitingForOffer
+                  ? 'Connecting…'
+                  : 'Incoming call…'
+                : 'Calling…'}
         </p>
       </div>
 
@@ -257,8 +282,9 @@ export function ActiveCallOverlay({
             <button
               type="button"
               onClick={onAccept}
-              className="vc-press flex h-14 w-14 items-center justify-center rounded-full bg-[#25D366] hover:bg-[#1fba58]"
-              aria-label="Accept call"
+              disabled={waitingForOffer}
+              className="vc-press flex h-14 w-14 items-center justify-center rounded-full bg-[#25D366] hover:bg-[#1fba58] disabled:opacity-50"
+              aria-label={waitingForOffer ? 'Connecting call' : 'Accept call'}
             >
               <Phone className="h-6 w-6" />
             </button>

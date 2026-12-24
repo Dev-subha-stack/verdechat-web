@@ -15,6 +15,7 @@ import {
   Flame,
   Image as ImageIcon,
   Info,
+  Loader2,
   Lock,
   MapPin,
   Mic,
@@ -23,6 +24,7 @@ import {
   Phone,
   Pin,
   Receipt,
+  RotateCcw,
   Search,
   SendHorizontal,
   Sparkles,
@@ -36,6 +38,7 @@ import wallpaperLight from '../assets/verdechat/img_chat_wallpaper.jpg';
 import wallpaperDark from '../assets/verdechat/img_chat_wallpaper_dark.jpg';
 import {
   blobToDataUrl,
+  compressImageBlobForUpload,
   compressImageToDataUrl,
   formatDateDivider,
   formatDuration,
@@ -56,8 +59,25 @@ import { Avatar } from './Avatar';
 import { ContextMenu } from './ContextMenu';
 import { EffectParticlesOverlay } from './EffectParticlesOverlay';
 import { MessageBubble } from './MessageBubble';
+import { MultiMediaPreviewModal, type MediaPreviewDraft } from './MultiMediaPreviewModal';
 import type { PhotoViewerItem } from './PhotoViewerModal';
 import { StickerDrawer } from './StickerDrawer';
+
+interface PendingUploadItem {
+  id: string;
+  file: File;
+  previewUrl: string;
+  isVideo: boolean;
+  isGif: boolean;
+  isHd: boolean;
+  caption: string;
+  progress: number;
+  status: 'UPLOADING' | 'FAILED';
+  errorMessage?: string;
+  replyTo?: ChatMessage | null;
+  burnAfterRead?: boolean;
+  effect?: string | null;
+}
 
 interface ChatViewProps {
   chat: ChatThread;
@@ -183,6 +203,8 @@ export function ChatView({
   const [sending, setSending] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [previewFiles, setPreviewFiles] = useState<File[] | null>(null);
+  const [pendingUploads, setPendingUploads] = useState<PendingUploadItem[]>([]);
   const [canvasMenuPos, setCanvasMenuPos] = useState<{ x: number; y: number } | null>(null);
 
   // Full-chat particle effect state
@@ -538,54 +560,189 @@ export function ChatView({
     }
   };
 
-  const handleImagePick = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setShowAttach(false);
-    setErrorMsg(null);
-    setSending(true);
-    try {
-      // Send large images / GIFs via chunked store-and-forward relay for full quality
-      if (onSendChunkedMedia && (file.size > 480_000 || file.type === 'image/gif')) {
-        setUploadProgress(0.05);
-        await onSendChunkedMedia({
-          messageType: file.type === 'image/gif' ? 'GIF' : 'IMAGE',
-          file,
-          fileName: file.name || 'photo.jpg',
-          mimeType: file.type || 'image/jpeg',
-          text: text.trim(),
-          replyTo,
-          onProgress: (f) => setUploadProgress(f),
-        });
-      } else {
-        const dataUrl = await compressImageToDataUrl(file, 1024, 680_000);
-        await onSendMessage({
-          messageType: 'IMAGE',
-          text: text.trim(),
-          mediaData: dataUrl,
-          replyTo,
-          burnAfterRead: burnMode,
-          effect: selectedEffect,
-        });
+  const runPendingUpload = useCallback(
+    async (item: PendingUploadItem) => {
+      setPendingUploads((prev) =>
+        prev.map((u) =>
+          u.id === item.id ? { ...u, status: 'UPLOADING', progress: 0.05, errorMessage: undefined } : u,
+        ),
+      );
+      try {
+        if (item.isVideo) {
+          const maxBytes = onSendChunkedMedia ? 25 * 1024 * 1024 : 650_000;
+          if (item.file.size > maxBytes) {
+            throw new Error(
+              onSendChunkedMedia
+                ? 'Video exceeds 25 MB upload limit.'
+                : 'Video exceeds 650 KB cloud limit. Pick a smaller clip.',
+            );
+          }
+          if (onSendChunkedMedia && item.file.size > 420_000) {
+            await onSendChunkedMedia({
+              messageType: 'VIDEO',
+              file: item.file,
+              fileName: item.file.name || 'video.mp4',
+              mimeType: item.file.type || 'video/mp4',
+              text: item.caption.trim(),
+              mediaDurationSec: 10,
+              replyTo: item.replyTo,
+              onProgress: (frac) =>
+                setPendingUploads((prev) =>
+                  prev.map((u) => (u.id === item.id ? { ...u, progress: Math.max(0.05, frac) } : u)),
+                ),
+            });
+          } else {
+            const dataUrl = await blobToDataUrl(item.file);
+            await onSendMessage({
+              messageType: 'VIDEO',
+              text: item.caption.trim(),
+              mediaData: dataUrl,
+              mediaDurationSec: 10,
+              replyTo: item.replyTo,
+              burnAfterRead: item.burnAfterRead,
+              effect: item.effect,
+            });
+          }
+        } else if (item.isGif) {
+          if (onSendChunkedMedia && item.file.size > 480_000) {
+            await onSendChunkedMedia({
+              messageType: 'GIF',
+              file: item.file,
+              fileName: item.file.name || 'animation.gif',
+              mimeType: 'image/gif',
+              text: '',
+              replyTo: item.replyTo,
+              onProgress: (frac) =>
+                setPendingUploads((prev) =>
+                  prev.map((u) => (u.id === item.id ? { ...u, progress: Math.max(0.05, frac) } : u)),
+                ),
+            });
+          } else {
+            const dataUrl = await blobToDataUrl(item.file);
+            await onSendMessage({
+              messageType: 'GIF',
+              text: '',
+              mediaData: dataUrl,
+              replyTo: item.replyTo,
+              burnAfterRead: item.burnAfterRead,
+              effect: item.effect,
+            });
+          }
+        } else {
+          // Standard (1600px, q=0.78) vs HD (3840px, q=0.92) WhatsApp-style image compression
+          const processed = await compressImageBlobForUpload(
+            item.file,
+            item.isHd,
+            item.file.name || 'photo.jpg',
+          );
+          setPendingUploads((prev) =>
+            prev.map((u) => (u.id === item.id ? { ...u, progress: 0.16 } : u)),
+          );
+          if (onSendChunkedMedia && (processed.blob.size > 480_000 || item.isHd)) {
+            await onSendChunkedMedia({
+              messageType: 'IMAGE',
+              file: processed.blob,
+              fileName: processed.fileName,
+              mimeType: processed.mimeType,
+              text: item.caption.trim(),
+              replyTo: item.replyTo,
+              onProgress: (frac) =>
+                setPendingUploads((prev) =>
+                  prev.map((u) =>
+                    u.id === item.id ? { ...u, progress: Math.max(0.16, frac) } : u,
+                  ),
+                ),
+            });
+          } else {
+            const maxDim = item.isHd ? 1600 : 1024;
+            const targetFile =
+              processed.blob instanceof File
+                ? processed.blob
+                : new File([processed.blob], processed.fileName, { type: processed.mimeType });
+            const dataUrl = await compressImageToDataUrl(targetFile, maxDim, 680_000);
+            await onSendMessage({
+              messageType: 'IMAGE',
+              text: item.caption.trim(),
+              mediaData: dataUrl,
+              replyTo: item.replyTo,
+              burnAfterRead: item.burnAfterRead,
+              effect: item.effect,
+            });
+          }
+        }
+        if (item.effect) triggerEffect(item.effect);
+        URL.revokeObjectURL(item.previewUrl);
+        setPendingUploads((prev) => prev.filter((u) => u.id !== item.id));
+      } catch (err) {
+        setPendingUploads((prev) =>
+          prev.map((u) =>
+            u.id === item.id
+              ? {
+                  ...u,
+                  status: 'FAILED',
+                  errorMessage: err instanceof Error ? err.message : 'Upload failed.',
+                }
+              : u,
+          ),
+        );
       }
-      if (selectedEffect) triggerEffect(selectedEffect);
+    },
+    [onSendChunkedMedia, onSendMessage, triggerEffect],
+  );
+
+  const handleQueuePreviewSend = useCallback(
+    (drafts: MediaPreviewDraft[], isHd: boolean) => {
+      const capturedReply = replyTo;
+      const capturedBurn = burnMode;
+      const capturedEffect = selectedEffect;
+      const items: PendingUploadItem[] = drafts.map((d) => ({
+        id: d.id,
+        file: d.file,
+        previewUrl: d.previewUrl,
+        isVideo: d.isVideo,
+        isGif: d.isGif,
+        isHd,
+        caption: d.isGif ? '' : d.caption,
+        progress: 0.04,
+        status: 'UPLOADING',
+        replyTo: capturedReply,
+        burnAfterRead: capturedBurn,
+        effect: capturedEffect,
+      }));
+      setPendingUploads((prev) => [...prev, ...items]);
       setText('');
       setReplyTo(null);
       setBurnMode(false);
       setSelectedEffect(null);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not upload image.');
-    } finally {
-      setUploadProgress(null);
-      setSending(false);
-    }
+      items.forEach((item) => {
+        void runPendingUpload(item);
+      });
+    },
+    [replyTo, burnMode, selectedEffect, runPendingUpload],
+  );
+
+  const handleImagePick = (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+    setShowAttach(false);
+    setErrorMsg(null);
+    setPreviewFiles(files);
   };
 
   const handleMediaFilePick = async (
     e: ChangeEvent<HTMLInputElement>,
     type: 'VIDEO' | 'AUDIO' | 'DOCUMENT',
   ) => {
+    if (type === 'VIDEO') {
+      const files = Array.from(e.target.files || []);
+      e.target.value = '';
+      if (files.length === 0) return;
+      setShowAttach(false);
+      setErrorMsg(null);
+      setPreviewFiles(files);
+      return;
+    }
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
@@ -610,7 +767,7 @@ export function ChatView({
           fileName: file.name || `${type.toLowerCase()}.bin`,
           mimeType: file.type || 'application/octet-stream',
           text: type === 'DOCUMENT' ? file.name : text.trim() || file.name,
-          mediaDurationSec: type === 'AUDIO' ? 12 : type === 'VIDEO' ? 10 : undefined,
+          mediaDurationSec: type === 'AUDIO' ? 12 : undefined,
           waveform:
             type === 'AUDIO'
               ? Array.from({ length: 24 }, () => Math.floor(6 + Math.random() * 18))
@@ -624,7 +781,7 @@ export function ChatView({
           messageType: type,
           text: type === 'DOCUMENT' ? file.name : text.trim() || file.name,
           mediaData: dataUrl,
-          mediaDurationSec: type === 'AUDIO' ? 12 : type === 'VIDEO' ? 10 : undefined,
+          mediaDurationSec: type === 'AUDIO' ? 12 : undefined,
           waveform:
             type === 'AUDIO'
               ? Array.from({ length: 24 }, () => Math.floor(6 + Math.random() * 18))
@@ -1135,7 +1292,7 @@ export function ChatView({
                             id: m.id,
                             url,
                             kind: m.messageType as 'IMAGE' | 'GIF' | 'VIDEO',
-                            caption: m.text || undefined,
+                            caption: m.messageType === 'GIF' ? undefined : m.text || undefined,
                             senderName: m.senderId === myUid ? 'You' : m.senderName,
                             timestamp: formatTimeShort(m.createdAt),
                             fileName: m.mediaFileName || undefined,
@@ -1146,6 +1303,7 @@ export function ChatView({
                         .filter((entry): entry is PhotoViewerItem => entry !== null);
                       onOpenPhoto(clickedItem, gallery.length > 0 ? gallery : [clickedItem]);
                     }}
+                    onCallBack={(callType) => onStartCall(callType)}
                     favoriteStickerUrls={favoriteStickerUrls}
                     onToggleFavoriteSticker={onToggleFavoriteSticker}
                   />
@@ -1153,6 +1311,71 @@ export function ChatView({
               );
             })
           )}
+          {pendingUploads.map((item) => (
+            <div key={item.id} className="mb-1 flex w-full justify-end">
+              <div className="vc-bubble-in-me relative max-w-[78%] sm:max-w-[320px] overflow-hidden rounded-lg rounded-tr-xs bg-[var(--vc-outgoing-bg)] p-1.5 text-[var(--vc-outgoing-text)] shadow-[0_1px_0.5px_rgba(11,20,26,0.13)]">
+                <div className="relative overflow-hidden rounded-md bg-black/20">
+                  {item.isVideo ? (
+                    <video
+                      src={item.previewUrl}
+                      muted
+                      className="max-h-56 w-full object-cover opacity-80"
+                    />
+                  ) : (
+                    <img
+                      src={item.previewUrl}
+                      alt={item.caption || 'Uploading media'}
+                      className="max-h-56 w-full object-cover opacity-80"
+                    />
+                  )}
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/35 backdrop-blur-[1px]">
+                    {item.status === 'FAILED' ? (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void runPendingUpload(item)}
+                          className="inline-flex items-center gap-1 rounded-full bg-[#25D366] px-3 py-1.5 text-xs font-semibold text-[#0B141A]"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" /> Retry
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            URL.revokeObjectURL(item.previewUrl);
+                            setPendingUploads((prev) => prev.filter((u) => u.id !== item.id));
+                          }}
+                          className="flex h-7 w-7 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80"
+                          aria-label="Remove failed upload"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-white">
+                          <Loader2 className="h-5 w-5 animate-spin" />
+                        </div>
+                        <span className="rounded-full bg-black/55 px-2.5 py-0.5 font-mono-tabular text-[10.5px] font-semibold text-white">
+                          {Math.round(item.progress * 100)}%{item.isHd && !item.isVideo ? ' · HD' : ''}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+                {item.caption && !item.isGif && (
+                  <p className="px-1.5 pt-1.5 text-[13.5px] leading-snug">{item.caption}</p>
+                )}
+                {item.status === 'FAILED' && item.errorMessage && (
+                  <p className="px-1.5 pt-1 text-[11px] text-red-600 dark:text-red-300">
+                    {item.errorMessage}
+                  </p>
+                )}
+                <div className="mt-1 flex items-center justify-end gap-1 px-1 text-[10px] opacity-70">
+                  <span>{item.status === 'FAILED' ? 'Failed' : 'Sending…'}</span>
+                </div>
+              </div>
+            </div>
+          ))}
           <div ref={bottomRef} />
           </div>
         </div>
@@ -1333,6 +1556,7 @@ export function ChatView({
           ref={imageInputRef}
           type="file"
           accept="image/*"
+          multiple
           className="hidden"
           onChange={handleImagePick}
         />
@@ -1340,6 +1564,7 @@ export function ChatView({
           ref={videoInputRef}
           type="file"
           accept="video/*"
+          multiple
           className="hidden"
           onChange={(e) => void handleMediaFilePick(e, 'VIDEO')}
         />
@@ -1386,13 +1611,13 @@ export function ChatView({
                 setSending(false);
               }
             }}
-            onSendGif={async (dataUrl, label) => {
+            onSendGif={async (dataUrl) => {
               setErrorMsg(null);
               setSending(true);
               try {
                 await onSendMessage({
                   messageType: 'GIF',
-                  text: label,
+                  text: '',
                   mediaData: dataUrl,
                   replyTo,
                   burnAfterRead: burnMode,
@@ -1610,6 +1835,15 @@ export function ChatView({
             },
           ]}
           onClose={() => setCanvasMenuPos(null)}
+        />
+      )}
+      {previewFiles && previewFiles.length > 0 && (
+        <MultiMediaPreviewModal
+          initialFiles={previewFiles}
+          recipientName={displayName}
+          initialCaption={text.trim()}
+          onClose={() => setPreviewFiles(null)}
+          onSend={handleQueuePreviewSend}
         />
       )}
     </div>

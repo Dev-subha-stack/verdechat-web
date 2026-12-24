@@ -33,6 +33,8 @@ import type {
   ChatMessage,
   ChatThread,
   Community,
+  FeedbackCategory,
+  FeedbackStatus,
   LastSeenVisibility,
   MessageType,
   OnlineVisibility,
@@ -41,7 +43,7 @@ import type {
   ThemeMode,
   UserPublic,
 } from '../types';
-import { isStatusExpiredAt, togglePollVoteMap } from '../types';
+import { isStatusExpiredAt, togglePollVoteMap, VERDE_ADMIN_EMAIL } from '../types';
 
 function requireUid(): string {
   const uid = auth.currentUser?.uid;
@@ -497,9 +499,7 @@ export async function sendMessage(input: SendMessageInput): Promise<void> {
         : input.messageType === 'STICKER'
           ? 'Sticker'
           : input.messageType === 'GIF'
-            ? cleanText
-              ? `GIF: ${cleanText}`
-              : 'GIF'
+            ? 'GIF'
             : input.messageType === 'VIDEO'
               ? cleanText
                 ? `Video: ${cleanText}`
@@ -1516,16 +1516,19 @@ export async function logCall(params: {
   callType: CallType;
   direction: CallDirection;
   durationSeconds: number;
+  postInChat?: boolean;
 }): Promise<void> {
   const uid = requireUid();
   const callId = makeId('call', 16);
+  const safePeerUid = params.peerUid.slice(0, 128);
+  const safeDuration = Math.max(0, Math.min(86400, Math.round(params.durationSeconds)));
   const payload: Record<string, unknown> = {
     userId: uid,
-    peerUid: params.peerUid.slice(0, 128),
+    peerUid: safePeerUid,
     peerName: params.peerName.slice(0, 80),
     callType: params.callType,
     direction: params.direction,
-    durationSeconds: Math.max(0, Math.min(86400, Math.round(params.durationSeconds))),
+    durationSeconds: safeDuration,
     createdAt: serverTimestamp(),
   };
   if (params.peerPhotoUrl && params.peerPhotoUrl.length <= 245000) {
@@ -1533,12 +1536,88 @@ export async function logCall(params: {
   }
   try {
     await setDoc(doc(db, 'users', uid, 'calls', callId), payload);
+
+    // Also add a WhatsApp-style CALL log bubble inside the direct chat thread
+    if ((params.postInChat ?? true) && safePeerUid && safePeerUid !== uid) {
+      try {
+        const myChats = await getDocs(
+          query(collection(db, 'chats'), where('memberUids', 'array-contains', uid)),
+        );
+        const directChatDoc = myChats.docs.find((d) => {
+          const data = d.data();
+          const members = (data.memberUids as string[] | undefined) || [];
+          return data.chatType === 'DIRECT' && members.length === 2 && members.includes(safePeerUid);
+        });
+        if (directChatDoc) {
+          const chatId = directChatDoc.id;
+          const chatData = directChatDoc.data();
+          const members = Array.from(
+            new Set(((chatData.memberUids as string[] | undefined) || [uid, safePeerUid])),
+          ).slice(0, 50);
+          const memberNames = (chatData.memberNames as Record<string, string> | undefined) || {};
+          const senderName = (
+            auth.currentUser?.displayName?.trim() ||
+            memberNames[uid] ||
+            'You'
+          ).slice(0, 80);
+          const kindLabel = params.callType === 'VIDEO' ? 'Video call' : 'Voice call';
+          let summaryText = kindLabel;
+          if (params.direction === 'MISSED') {
+            summaryText = `Missed ${kindLabel.toLowerCase()}`;
+          } else if (safeDuration > 0) {
+            const mins = Math.floor(safeDuration / 60);
+            const secs = safeDuration % 60;
+            const durText = mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+            summaryText = `${kindLabel} • ${durText}`;
+          } else if (params.direction === 'OUTGOING') {
+            summaryText = `${kindLabel} • No answer`;
+          }
+
+          const msgId = makeId('m_call', 14);
+          await setDoc(doc(db, 'chats', chatId, 'messages', msgId), {
+            chatId,
+            senderId: uid,
+            senderName,
+            memberUids: members,
+            messageType: 'CALL',
+            text: summaryText.slice(0, 200),
+            mediaDurationSec: Math.min(3600, safeDuration),
+            mediaMimeType: params.callType,
+            mediaFileName: params.direction,
+            reactions: {},
+            starredBy: [],
+            readBy: [uid],
+            forwarded: false,
+            edited: false,
+            deletedForEveryone: false,
+            deletedForUids: [],
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          await updateDoc(doc(db, 'chats', chatId), {
+            lastMessageText: summaryText.slice(0, 500),
+            lastMessageType: 'CALL',
+            lastMessageSenderId: uid,
+            lastMessageSenderName: senderName,
+            lastMessageReadBy: [uid],
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Non-blocking in-chat call bubble
+      }
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `users/${uid}/calls/${callId}`);
   }
 }
 
+export function makeCallSessionId(): string {
+  return makeId('cs', 16);
+}
+
 export async function createCallSession(params: {
+  sessionId?: string;
   callerName: string;
   callerPhotoUrl?: string | null;
   callee: UserPublic;
@@ -1546,12 +1625,14 @@ export async function createCallSession(params: {
   offerSdp?: string;
 }): Promise<string> {
   const uid = requireUid();
-  const sessionId = makeId('cs', 16);
+  const sessionId = params.sessionId || makeCallSessionId();
+  const safeCallerName = (params.callerName.trim() || 'VerdeChat User').slice(0, 80);
+  const safeCalleeName = (params.callee.displayName.trim() || 'VerdeChat User').slice(0, 80);
   const payload: Record<string, unknown> = {
     callerUid: uid,
-    callerName: params.callerName.slice(0, 80),
+    callerName: safeCallerName,
     calleeUid: params.callee.userId,
-    calleeName: params.callee.displayName.slice(0, 80),
+    calleeName: safeCalleeName,
     memberUids: [uid, params.callee.userId],
     callType: params.callType,
     status: 'RINGING',
@@ -1791,4 +1872,91 @@ export async function deleteSavedSticker(stickerId: string): Promise<void> {
     handleFirestoreError(error, OperationType.DELETE, `users/${uid}/saved_stickers/${stickerId}`);
   }
 }
+
+export function isCurrentUserAdmin(): boolean {
+  const user = auth.currentUser;
+  if (!user || !user.email) return false;
+  return user.email.toLowerCase() === VERDE_ADMIN_EMAIL.toLowerCase() && user.emailVerified;
+}
+
+export async function submitFeedbackReport(params: {
+  category: FeedbackCategory;
+  subject: string;
+  message: string;
+  userName: string;
+}): Promise<void> {
+  const uid = requireUid();
+  const user = auth.currentUser;
+  const cleanSubject = params.subject.trim().slice(0, 120);
+  const cleanMessage = params.message.trim().slice(0, 2000);
+  if (!cleanSubject) throw new Error('Please enter a brief subject.');
+  if (!cleanMessage) throw new Error('Please describe your feedback or bug report.');
+  const cleanName = (
+    params.userName.trim() ||
+    user?.displayName?.trim() ||
+    'VerdeChat User'
+  ).slice(0, 80);
+  const reportId = makeId('fb', 18);
+  const path = `feedback_reports/${reportId}`;
+  const deviceInfo =
+    typeof navigator !== 'undefined'
+      ? `Web · ${(navigator.platform || 'Browser').slice(0, 40)}`
+      : 'Web Browser';
+
+  const payload: Record<string, unknown> = {
+    userId: uid,
+    userName: cleanName,
+    category: params.category,
+    subject: cleanSubject,
+    message: cleanMessage,
+    status: 'OPEN',
+    appVersion: 'Web 1.0',
+    deviceInfo: deviceInfo.slice(0, 120),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (user?.email?.trim()) {
+    payload.userEmail = user.email.trim().slice(0, 200);
+  }
+  try {
+    await setDoc(doc(db, 'feedback_reports', reportId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+    throw error;
+  }
+}
+
+export async function updateFeedbackReportStatus(
+  reportId: string,
+  status: FeedbackStatus,
+  adminNote?: string | null,
+): Promise<void> {
+  requireUid();
+  if (!isCurrentUserAdmin()) throw new Error('Admin access required.');
+  const path = `feedback_reports/${reportId}`;
+  const cleanNote = (adminNote || '').trim().slice(0, 1000);
+  const updates: Record<string, unknown> = {
+    status,
+    adminNote: cleanNote ? cleanNote : deleteField(),
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    await updateDoc(doc(db, 'feedback_reports', reportId), updates);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+    throw error;
+  }
+}
+
+export async function deleteFeedbackReport(reportId: string): Promise<void> {
+  requireUid();
+  if (!isCurrentUserAdmin()) throw new Error('Admin access required.');
+  try {
+    await deleteDoc(doc(db, 'feedback_reports', reportId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `feedback_reports/${reportId}`);
+    throw error;
+  }
+}
+
 

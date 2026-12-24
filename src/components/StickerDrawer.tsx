@@ -346,7 +346,7 @@ export function StickerDrawer({
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder={tab === 'stickers' ? 'Search stickers…' : 'Search GIF cards…'}
+                placeholder={tab === 'stickers' ? 'Search stickers…' : 'Search GIFs…'}
                 className="w-full rounded-full bg-[#F0F2F5] dark:bg-[#111B21] py-1.5 pl-8 pr-3 text-xs text-[#111B21] dark:text-[#E9EDEF] placeholder:text-[#667781] outline-none"
               />
             </div>
@@ -598,29 +598,32 @@ export function StickerDrawer({
               <Loader2 className="h-5 w-5 animate-spin" />
             </div>
           ) : klipyItems.length > 0 ? (
-            <div className="grid grid-cols-2 gap-2">
-              {klipyItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    void onSendGif(item.url, item.title);
-                    onClose();
-                  }}
-                  className="relative overflow-hidden rounded-xl bg-[#F0F2F5] dark:bg-[#111B21] transition-transform hover:scale-[1.03] active:scale-[0.98]"
-                  title={item.title}
-                >
-                  <img
-                    src={item.url}
-                    alt={item.title}
-                    referrerPolicy="no-referrer"
-                    className="h-24 w-full object-cover"
-                  />
-                  <span className="absolute bottom-1.5 left-1.5 rounded-full bg-black/65 px-1.5 py-0.5 text-[9px] font-bold text-white">
-                    GIF
-                  </span>
-                </button>
-              ))}
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-2">
+                {klipyItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      void onSendGif(item.url, item.title);
+                      onClose();
+                    }}
+                    className="relative overflow-hidden rounded-xl bg-[#F0F2F5] dark:bg-[#111B21] transition-transform hover:scale-[1.03] active:scale-[0.98]"
+                    title="Send GIF"
+                    aria-label="Send GIF"
+                  >
+                    <img
+                      src={item.url}
+                      alt="GIF"
+                      referrerPolicy="no-referrer"
+                      className="h-24 w-full object-cover"
+                    />
+                  </button>
+                ))}
+              </div>
+              <p className="text-right text-[10px] text-[#667781]/75 dark:text-[#8696A0]/75">
+                Powered by KLIPY
+              </p>
             </div>
           ) : filteredGifs.length === 0 ? (
             <p className="py-12 text-center text-xs text-[#667781]">No matching GIF cards.</p>

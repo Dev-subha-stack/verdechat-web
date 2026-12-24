@@ -12,6 +12,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  MessageSquareText,
   Palette,
   Smartphone,
   Star,
@@ -68,6 +69,8 @@ interface SettingsModalProps {
   onOpenThemeStudio: () => void;
   onOpenStarred: () => void;
   onOpenLockSettings: () => void;
+  onOpenFeedback: () => void;
+  isAdmin?: boolean;
   onSetupAppLockPin: () => void;
   onRemoveAppLockPin: () => void;
   soundPrefs: SoundPreferences;
@@ -100,6 +103,8 @@ export function SettingsModal({
   onOpenThemeStudio,
   onOpenStarred,
   onOpenLockSettings,
+  onOpenFeedback,
+  isAdmin = false,
   onSetupAppLockPin,
   onRemoveAppLockPin,
   soundPrefs,
@@ -685,6 +690,28 @@ export function SettingsModal({
               <Trash2 className="h-3.5 w-3.5" /> Clear cache
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenFeedback();
+            }}
+            className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#E9EDEF] dark:border-[#222D34] p-3 text-left transition-colors hover:bg-[#F7F8FA] dark:hover:bg-[#202C33]"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <MessageSquareText className="h-4 w-4 shrink-0 text-[var(--vc-accent)]" />
+              <div className="min-w-0">
+                <p className="font-medium">Feedback &amp; bug reports</p>
+                <p className="text-xs text-[#667781] dark:text-[#8696A0]">
+                  {isAdmin
+                    ? 'Report a bug, suggest a feature, or open admin inbox'
+                    : 'Report a bug, suggest a feature, or track your reports'}
+                </p>
+              </div>
+            </div>
+            <ChevronRight className="h-4 w-4 shrink-0 text-[#667781]" />
+          </button>
 
           <a
             href={ANDROID_APP_DOWNLOAD_URL}

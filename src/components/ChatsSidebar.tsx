@@ -20,6 +20,7 @@ import {
   Mail,
   MailOpen,
   MessageSquareText,
+  Phone,
   Pin,
   PinOff,
   Plus,
@@ -257,7 +258,7 @@ export function ChatsSidebar({
   const isFolderView = filter === 'archived' || filter === 'locked';
 
   return (
-    <div className="relative flex h-full w-full flex-col bg-white dark:bg-[#111B21]">
+    <div className="relative flex h-full w-full flex-col bg-white dark:bg-[#0B141A]">
       {/* Dedicated Folder Header for Archived / Locked */}
       {isFolderView ? (
         <div className="flex h-[60px] shrink-0 items-center justify-between border-b border-[#E9EDEF] dark:border-[#222D34] px-3">
@@ -664,14 +665,34 @@ export function ChatsSidebar({
                           </span>
                         ) : (
                           <>
-                            {sentByMe &&
+                            {chat.lastMessageType === 'CALL' ? (
+                              <Phone
+                                className={`h-3.5 w-3.5 shrink-0 ${
+                                  (chat.lastMessageText || '').toLowerCase().startsWith('missed')
+                                    ? 'text-red-500'
+                                    : ''
+                                }`}
+                              />
+                            ) : (
+                              sentByMe &&
                               (readByOthers ? (
                                 <CheckCheck className="h-3.5 w-3.5 shrink-0 text-[#53BDEB]" />
                               ) : (
                                 <Check className="h-3.5 w-3.5 shrink-0" />
-                              ))}
-                            <span className="truncate">
-                              {chat.lastMessageText || 'Tap to start chatting'}
+                              ))
+                            )}
+                            <span
+                              className={`truncate ${
+                                chat.lastMessageType === 'CALL' &&
+                                (chat.lastMessageText || '').toLowerCase().startsWith('missed')
+                                  ? 'text-red-500'
+                                  : ''
+                              }`}
+                            >
+                              {chat.lastMessageType === 'GIF' ||
+                              (chat.lastMessageText || '').startsWith('GIF: ')
+                                ? 'GIF'
+                                : chat.lastMessageText || 'Tap to start chatting'}
                             </span>
                           </>
                         )}

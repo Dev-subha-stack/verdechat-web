@@ -57,7 +57,7 @@ export function StarredMessagesModal({
                   : message.messageType === 'IMAGE'
                     ? message.text || 'Photo'
                     : message.messageType === 'GIF'
-                      ? message.text || 'GIF'
+                      ? 'GIF'
                       : message.text || message.pollQuestion || message.messageType;
               return (
                 <div

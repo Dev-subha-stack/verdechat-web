@@ -13,7 +13,8 @@ export type MessageType =
   | 'LOCATION'
   | 'DOCUMENT'
   | 'SPLIT_BILL'
-  | 'SYSTEM';
+  | 'SYSTEM'
+  | 'CALL';
 
 export type LastSeenVisibility = 'EVERYONE' | 'CONTACTS' | 'NOBODY';
 export type OnlineVisibility = 'EVERYONE' | 'SAME_AS_LAST_SEEN';
@@ -24,6 +25,39 @@ export type CallDirection = 'INCOMING' | 'OUTGOING' | 'MISSED';
 export type CallStatus = 'RINGING' | 'CONNECTED' | 'ENDED' | 'DECLINED' | 'MISSED';
 export type ThemeMode = 'SYSTEM' | 'LIGHT' | 'DARK';
 export type AudienceMode = 'ALL' | 'ONLY' | 'EXCEPT';
+
+export const VERDE_ADMIN_EMAIL = 'romendraroy4@gmail.com';
+export type FeedbackCategory = 'BUG' | 'FEATURE' | 'FEEDBACK' | 'OTHER';
+export type FeedbackStatus = 'OPEN' | 'IN_REVIEW' | 'RESOLVED';
+
+export const FEEDBACK_CATEGORIES: { value: FeedbackCategory; label: string }[] = [
+  { value: 'BUG', label: 'Bug Report' },
+  { value: 'FEATURE', label: 'Feature Request' },
+  { value: 'FEEDBACK', label: 'Feedback' },
+  { value: 'OTHER', label: 'Other' },
+];
+
+export const FEEDBACK_STATUSES: { value: FeedbackStatus; label: string }[] = [
+  { value: 'OPEN', label: 'Open' },
+  { value: 'IN_REVIEW', label: 'In Review' },
+  { value: 'RESOLVED', label: 'Resolved' },
+];
+
+export interface FeedbackReport {
+  id: string;
+  userId: string;
+  userName: string;
+  userEmail?: string | null;
+  category: FeedbackCategory;
+  subject: string;
+  message: string;
+  status: FeedbackStatus;
+  adminNote?: string | null;
+  appVersion?: string;
+  deviceInfo?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
 
 export interface UserPrivate {
   id: string;
